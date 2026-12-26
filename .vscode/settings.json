@@ -1,0 +1,13 @@
+{
+    "actionButtons": {
+        "inheritGlobalCommands": true,
+        "commands": [
+            {
+                "name": "$(tools) Build PaulXStretch",
+                "tooltip": "Build the Windows x64 standalone app and VST3 plugin",
+                "useVsCodeApi": true,
+                "command": "workbench.action.tasks.build"
+            }
+        ]
+    }
+}
