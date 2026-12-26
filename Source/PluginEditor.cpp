@@ -10,6 +10,98 @@
 #include "CrossPlatformUtils.h"
 #include "OptionsView.h"
 
+namespace Theme = PaulXStretchColours;
+
+// Transport icons drawn on a 24x24 grid so they share one visual style
+enum class TransportIcon { SkipBack, Play, Pause, Loop, Freeze, Forward, Backward };
+
+static std::unique_ptr<Drawable> makeTransportIcon(TransportIcon type, Colour colour)
+{
+    Path fillPath, strokePath;
+    switch (type)
+    {
+        case TransportIcon::SkipBack:
+            fillPath.addRoundedRectangle(5.0f, 6.0f, 2.5f, 12.0f, 1.0f);
+            fillPath.addTriangle(19.0f, 6.0f, 19.0f, 18.0f, 9.5f, 12.0f);
+            break;
+        case TransportIcon::Play:
+            fillPath.addTriangle(8.0f, 5.5f, 8.0f, 18.5f, 19.0f, 12.0f);
+            fillPath = fillPath.createPathWithRoundedCorners(1.5f);
+            break;
+        case TransportIcon::Pause:
+            fillPath.addRoundedRectangle(6.5f, 5.5f, 4.0f, 13.0f, 1.2f);
+            fillPath.addRoundedRectangle(13.5f, 5.5f, 4.0f, 13.0f, 1.2f);
+            break;
+        case TransportIcon::Loop:
+            strokePath.startNewSubPath(4.0f, 12.5f);
+            strokePath.lineTo(4.0f, 10.5f);
+            strokePath.quadraticTo(4.0f, 7.5f, 7.0f, 7.5f);
+            strokePath.lineTo(18.5f, 7.5f);
+            strokePath.startNewSubPath(15.5f, 4.5f);
+            strokePath.lineTo(18.5f, 7.5f);
+            strokePath.lineTo(15.5f, 10.5f);
+            strokePath.startNewSubPath(20.0f, 11.5f);
+            strokePath.lineTo(20.0f, 13.5f);
+            strokePath.quadraticTo(20.0f, 16.5f, 17.0f, 16.5f);
+            strokePath.lineTo(5.5f, 16.5f);
+            strokePath.startNewSubPath(8.5f, 13.5f);
+            strokePath.lineTo(5.5f, 16.5f);
+            strokePath.lineTo(8.5f, 19.5f);
+            break;
+        case TransportIcon::Forward:
+        case TransportIcon::Backward:
+        {
+            // direction arrow: a shaft with an open arrowhead
+            const bool back = type == TransportIcon::Backward;
+            const float tip = back ? 4.5f : 19.5f, tail = back ? 19.5f : 4.5f, head = back ? 10.5f : 13.5f;
+            strokePath.startNewSubPath(tail, 12.0f);
+            strokePath.lineTo(tip, 12.0f);
+            strokePath.startNewSubPath(head, 6.0f);
+            strokePath.lineTo(tip, 12.0f);
+            strokePath.lineTo(head, 18.0f);
+            break;
+        }
+        case TransportIcon::Freeze:
+            for (int i = 0; i < 3; ++i) {
+                const auto rot = AffineTransform::rotation(MathConstants<float>::pi / 3.0f * i, 12.0f, 12.0f);
+                Path arm;
+                arm.startNewSubPath(12.0f, 3.0f);
+                arm.lineTo(12.0f, 21.0f);
+                // small branches near both ends
+                arm.startNewSubPath(9.5f, 4.5f);  arm.lineTo(12.0f, 7.0f);  arm.lineTo(14.5f, 4.5f);
+                arm.startNewSubPath(9.5f, 19.5f); arm.lineTo(12.0f, 17.0f); arm.lineTo(14.5f, 19.5f);
+                strokePath.addPath(arm, rot);
+            }
+            break;
+    }
+
+    if (!strokePath.isEmpty()) {
+        PathStrokeType(1.9f, PathStrokeType::curved, PathStrokeType::rounded).createStrokedPath(fillPath, strokePath);
+    }
+
+    auto drawable = std::make_unique<DrawablePath>();
+    // keep a fixed 24x24 frame so every icon gets the same scale and centring
+    fillPath.addRectangle(0.0f, 0.0f, 0.001f, 0.001f);
+    fillPath.addRectangle(23.999f, 23.999f, 0.001f, 0.001f);
+    drawable->setPath(fillPath);
+    drawable->setFill(colour);
+    return drawable;
+}
+
+// waveform view background: the panel colour darkened toward the well (the selected range is drawn in
+// the plain panel colour on top, so it stands out); the Waveform tab uses the same colour
+static Colour waveformBackground() { return Theme::panel.interpolatedWith(Theme::well, 0.45f); }
+
+static std::unique_ptr<Drawable> makePowerIcon(bool enabled)
+{
+    auto icon = std::unique_ptr<Drawable>(enabled
+        ? Drawable::createFromImageData(BinaryData::power_sel_svg, BinaryData::power_sel_svgSize)
+        : Drawable::createFromImageData(BinaryData::power_svg, BinaryData::power_svgSize));
+    icon->replaceColour(enabled ? Colour(0xff7dc5f8) : Colour(0xffb2b2b2),
+                        enabled ? Theme::accent : Theme::mutedText);
+    return icon;
+}
+
 enum ParameterGroupIds
 {
     HarmonicsGroup = 0,
@@ -27,7 +119,7 @@ enum ParameterGroupIds
 //==============================================================================
 PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(PaulstretchpluginAudioProcessor& p)
 	: AudioProcessorEditor(&p),
-	m_wavecomponent(p.m_afm,p.m_thumb.get(), p.getStretchSource()),
+	m_wavecomponent(p.m_thumb.get(), p),
 	processor(p), m_perfmeter(&p),
     m_free_filter_component(&p),
     m_wavefilter_tab(p.m_cur_tab_index),
@@ -60,33 +152,40 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
     addAndMakeVisible(&m_perfmeter);
 	
 	addAndMakeVisible(&m_import_button);
-#if JUCE_IOS
-	m_import_button.setButtonText("Load Audio...");
-#else
-    m_import_button.setButtonText("Show browser");
-#endif
+	m_import_button.setButtonText("Input file");
+	m_import_button.setTooltip("Browse for an input audio file.");
 	m_import_button.onClick = [this]()
 	{ 
 		toggleFileBrowser();
 	};
 	
 	addAndMakeVisible(&m_settings_button);
-	m_settings_button.setButtonText("Settings...");
-	m_settings_button.onClick = [this]() {
-        showSettings(true);
-    };
+	m_settings_button.setButtonText("Settings");
+	m_settings_button.onClick = [this]() { showSettings(true); }; // toggles
 	
     addAndMakeVisible(&m_render_button);
-    m_render_button.setButtonText("Render...");
+    m_render_button.setButtonText("Export");
+    m_render_button.setTooltip("Export an audio file. Playback can stay paused.");
     m_render_button.onClick = [this]() { showRenderDialog(); };
+
+    for (auto* caption : { &m_input_filename, &m_output_filename })
+    {
+        caption->setFont(12.0f);
+        caption->setColour(Label::textColourId, Theme::mutedText);
+        caption->setJustificationType(Justification::centredLeft);
+        caption->setMinimumHorizontalScale(1.0f);
+        addAndMakeVisible(caption);
+    }
+    updateFileNames();
 
 
     m_rewind_button = std::make_unique<DrawableButton>("rewind", DrawableButton::ButtonStyle::ImageFitted);
-    std::unique_ptr<Drawable> rewimg(Drawable::createFromImageData(BinaryData::skipback_icon_svg, BinaryData::skipback_icon_svgSize));
-    m_rewind_button->setImages(rewimg.get());
+    auto rewimg = makeTransportIcon(TransportIcon::SkipBack, Theme::mutedText);
+    auto rewoverimg = makeTransportIcon(TransportIcon::SkipBack, Theme::text);
+    m_rewind_button->setImages(rewimg.get(), rewoverimg.get());
     m_rewind_button->setColour(TextButton::buttonColourId, Colours::transparentBlack);
     m_rewind_button->setColour(TextButton::buttonOnColourId, Colours::transparentBlack);
-    m_rewind_button->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
+    m_rewind_button->setColour(DrawableButton::backgroundColourId, Theme::panel);
     m_rewind_button->setColour(DrawableButton::backgroundOnColourId, Colours::transparentBlack);
 
 	addAndMakeVisible(m_rewind_button.get());
@@ -99,29 +198,44 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 	};
 
 	addAndMakeVisible(&m_info_label);
-	m_info_label.setJustificationType(Justification::centredRight);
+	m_info_label.setJustificationType(Justification::centred);
     m_info_label.setFont(14.0f);
+    m_info_label.setColour(Label::textColourId, Theme::mutedText);
 
 
-    m_recordingButton = std::make_unique<DrawableButton>("rewind", DrawableButton::ButtonStyle::ImageFitted);
+    m_recordingButton = std::make_unique<DrawableButton>("Record output", DrawableButton::ButtonStyle::ImageFitted);
     std::unique_ptr<Drawable> reconimg(Drawable::createFromImageData(BinaryData::record_output_active_svg, BinaryData::record_output_active_svgSize));
     std::unique_ptr<Drawable> recoffimg(Drawable::createFromImageData(BinaryData::record_output_svg, BinaryData::record_output_svgSize));
+    reconimg->replaceColour(Colour(0xfff74848), Theme::recording);
+    recoffimg->replaceColour(Colour(0xffcd2828), Theme::border);
     m_recordingButton->setImages(recoffimg.get(), nullptr, nullptr, nullptr, reconimg.get());
-    m_recordingButton->setColour(DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.6, 0.3, 0.3, 0.5));
+    m_recordingButton->setColour(DrawableButton::backgroundColourId, Theme::panel);
+    m_recordingButton->setColour(DrawableButton::backgroundOnColourId, Theme::recordingPanel);
     addAndMakeVisible(m_recordingButton.get());
     //m_recordingButton->setColour(DrawableButton::backgroundOnColourId, Colours::transparentBlack);
-    m_recordingButton->setTooltip(TRANS("Start/Stop recording output to file"));
+    m_recordingButton->setTooltip(TRANS("Record the live output in real time. Click again to stop."));
     m_recordingButton->setTitle(TRANS("Record Output"));
     m_recordingButton->setClickingTogglesState(true);
     m_recordingButton->onClick = [this]() { toggleOutputRecording(); };
 
     m_fileRecordingLabel = std::make_unique<Label>("rectime", "");
-    m_fileRecordingLabel->setJustificationType(Justification::centredBottom);
+    m_fileRecordingLabel->setJustificationType(Justification::centredLeft);
     m_fileRecordingLabel->setFont(12);
-    m_fileRecordingLabel->setColour(Label::textColourId, Colour(0x88ffbbbb));
+    m_fileRecordingLabel->setColour(Label::textColourId, Theme::recording);
     m_fileRecordingLabel->setAccessible(false);
 
     addAndMakeVisible(m_fileRecordingLabel.get());
+
+    // shown in the elapsed-time spot after a recording finishes; opens the file in its default app
+    m_openRecordingButton.setButtonText(TRANS("Open"));
+    m_openRecordingButton.setMouseCursor(MouseCursor::PointingHandCursor);
+    m_openRecordingButton.onClick = [this]() {
+        if (m_lastRecordedFile.existsAsFile())
+            m_lastRecordedFile.startAsProcess();
+        else
+            m_openRecordingButton.setVisible(false);
+    };
+    addChildComponent(m_openRecordingButton);
 
 	m_wavecomponent.GetFileCallback = [this]() { return processor.getAudioFile(); };
 	
@@ -136,7 +250,7 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 				notifyonlyonrelease = true;
 
         bool usedrawable = false;
-        if (i == cpi_pause_enabled || i == cpi_looping_enabled || i == cpi_capture_trigger || i == cpi_freeze || i == cpi_passthrough)
+        if (i == cpi_pause_enabled || i == cpi_looping_enabled || i == cpi_capture_trigger || i == cpi_freeze || i == cpi_reverse)
             usedrawable = true;
 
 
@@ -152,7 +266,7 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 			group_id = -2;
 		if (i == cpi_tonalvsnoisebw || i == cpi_tonalvsnoisepreserve)
 			group_id = TonalNoiseGroup;
-		if (i == cpi_filter_low || i == cpi_filter_high)
+		if (i == cpi_filter_low || i == cpi_filter_high || i == cpi_filter_tame)
 			group_id = FilterGroup;
 		if (i == cpi_compress)
 			group_id = CompressGroup;
@@ -181,6 +295,17 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 	}
 
 
+    m_parcomps[cpi_peak_limiter]->getToggleButton()->setTooltip(
+        "Reduce output peaks above -6 dBFS. Listening volume still depends on your device.");
+    auto* mixSlider = m_parcomps[cpi_dry_wet]->getSlider();
+    mixSlider->setTextValueSuffix("%");
+    mixSlider->setTooltip("0% plays the original source. 100% plays the stretched source.");
+    m_parcomps[cpi_dry_wet]->setEnabled(!processor.getBoolParameter(cpi_bypass_stretch)->get());
+    m_parcomps[cpi_passthrough]->getToggleButton()->setTooltip("Play live audio input through the output.");
+    m_parcomps[cpi_normalize_source]->getToggleButton()->setTooltip(
+        "Measure the loaded audio's peak and add the gain that brings it to -2 dBFS, on top of Main volume. "
+        "The stretched output can still end up a little louder or quieter than the source.");
+
     m_parcomps[cpi_num_inchans]->getSlider()->setSliderStyle(Slider::SliderStyle::IncDecButtons);
     m_parcomps[cpi_num_inchans]->getSlider()->setTextBoxStyle(Slider::TextEntryBoxPosition::TextBoxLeft, false, 30, 34);
     m_parcomps[cpi_num_outchans]->getSlider()->setSliderStyle(Slider::SliderStyle::IncDecButtons);
@@ -189,38 +314,71 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
     removeChildComponent(m_parcomps[cpi_bypass_stretch].get());
 
 
+    // the transport buttons are tall now; inner padding keeps their icons a comfortable size
+    m_rewind_button->setEdgeIndent(11);
+    for (int pid : { cpi_pause_enabled, cpi_looping_enabled, cpi_reverse, cpi_freeze })
+        if (auto* but = m_parcomps[pid]->getDrawableButton())
+            but->setEdgeIndent(11);
+
     if (auto * pausebut = m_parcomps[cpi_pause_enabled]->getDrawableButton()) {
-        std::unique_ptr<Drawable> playimg(Drawable::createFromImageData(BinaryData::play_icon_svg, BinaryData::play_icon_svgSize));
-        std::unique_ptr<Drawable> pauseimg(Drawable::createFromImageData(BinaryData::pause_icon_svg, BinaryData::pause_icon_svgSize));
-        pausebut->setImages(pauseimg.get(), nullptr, nullptr, nullptr, playimg.get());
-        pausebut->setColour(DrawableButton::backgroundColourId, Colour::fromFloatRGBA(0.1f, 0.5f, 0.1f, 0.55f));
+        // toggle state == paused. Playing: highlighted with a pause icon. Paused: plain with a play icon.
+        // active states use inverted contrast: solid colour fill, dark icon
+        auto pauseimg = makeTransportIcon(TransportIcon::Pause, Theme::canvas);
+        auto playimg = makeTransportIcon(TransportIcon::Play, Theme::mutedText);
+        auto playoverimg = makeTransportIcon(TransportIcon::Play, Theme::text);
+        pausebut->setImages(pauseimg.get(), nullptr, nullptr, nullptr, playimg.get(), playoverimg.get());
+        pausebut->setColour(DrawableButton::backgroundColourId, Theme::accent);   // playing
+        pausebut->setColour(DrawableButton::backgroundOnColourId, Theme::panel);  // paused
         pausebut->setTooltip("Play / Pause");
     }
 
     if (auto * loopbut = m_parcomps[cpi_looping_enabled]->getDrawableButton()) {
-        std::unique_ptr<Drawable> loopimg(Drawable::createFromImageData(BinaryData::loop_icon_svg, BinaryData::loop_icon_svgSize));
-        loopbut->setImages(loopimg.get());
-        loopbut->setColour(DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.6, 0.4, 0.6, 0.4));
+        auto loopoff = makeTransportIcon(TransportIcon::Loop, Theme::mutedText);
+        auto loopover = makeTransportIcon(TransportIcon::Loop, Theme::text);
+        auto loopon = makeTransportIcon(TransportIcon::Loop, Theme::canvas);
+        loopbut->setImages(loopoff.get(), loopover.get(), nullptr, nullptr, loopon.get());
+        loopbut->setTooltip("Loop");
+        loopbut->setColour(DrawableButton::backgroundColourId, Theme::panel);
+        loopbut->setColour(DrawableButton::backgroundOnColourId, Theme::accent);
     }
 
     if (auto * recbut = m_parcomps[cpi_capture_trigger]->getDrawableButton()) {
         std::unique_ptr<Drawable> ireconimg(Drawable::createFromImageData(BinaryData::record_input_active_svg, BinaryData::record_input_active_svgSize));
         std::unique_ptr<Drawable> irecoffimg(Drawable::createFromImageData(BinaryData::record_input_svg, BinaryData::record_input_svgSize));
+        ireconimg->replaceColour(Colour(0xfff74848), Theme::recording);
+        irecoffimg->replaceColour(Colour(0xffcd2828), Theme::border);
         recbut->setImages(irecoffimg.get(), nullptr, nullptr, nullptr, ireconimg.get());
-        recbut->setColour(DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.6, 0.3, 0.3, 0.5));
+        recbut->setColour(DrawableButton::backgroundColourId, Theme::panel);
+        recbut->setColour(DrawableButton::backgroundOnColourId, Theme::recordingPanel);
+        recbut->setTooltip("Capture live audio input. Click again to finish.");
+    }
+
+    if (auto * revbut = m_parcomps[cpi_reverse]->getDrawableButton()) {
+        // direction: forward arrow (muted) normally, backward arrow (teal) when reversed
+        // there is always a direction, so the button always looks active: solid teal, dark arrow (-> or <-)
+        auto fwd = makeTransportIcon(TransportIcon::Forward, Theme::canvas);
+        auto back = makeTransportIcon(TransportIcon::Backward, Theme::canvas);
+        revbut->setImages(fwd.get(), nullptr, nullptr, nullptr, back.get());
+        revbut->setColour(DrawableButton::backgroundColourId, Theme::accent);
+        revbut->setColour(DrawableButton::backgroundOnColourId, Theme::accent);
+        revbut->setTooltip("Direction: play the source forwards or in reverse");
     }
 
     if (auto * freezebut = m_parcomps[cpi_freeze]->getDrawableButton()) {
-        std::unique_ptr<Drawable> img(Drawable::createFromImageData(BinaryData::freeze_svg, BinaryData::freeze_svgSize));
-        freezebut->setImages(img.get());
-        freezebut->setColour(DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.2, 0.5, 0.7, 0.55));
-    }
-
-    if (auto * thrubut = m_parcomps[cpi_passthrough]->getDrawableButton()) {
-        std::unique_ptr<Drawable> img(Drawable::createFromImageData(BinaryData::passthru_svg, BinaryData::passthru_svgSize));
-        std::unique_ptr<Drawable> imgon(Drawable::createFromImageData(BinaryData::passthru_enabled_svg, BinaryData::passthru_enabled_svgSize));
-        thrubut->setImages(img.get(), nullptr, nullptr, nullptr, imgon.get());
-        thrubut->setColour(DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.5, 0.3, 0.0, 0.55));
+        auto freezeoff = makeTransportIcon(TransportIcon::Freeze, Theme::mutedText);
+        auto freezeover = makeTransportIcon(TransportIcon::Freeze, Theme::text);
+        auto freezeon = makeTransportIcon(TransportIcon::Freeze, Theme::canvas); // dark snowflake on ice blue (the waveform's freeze colour)
+        freezebut->setImages(freezeoff.get(), freezeover.get(), nullptr, nullptr, freezeon.get());
+        freezebut->setTooltip("Freeze");
+        // flush the prebuffer on the click itself so freezing/unfreezing is heard immediately
+        // (the button's listener has already set the parameter when onClick runs)
+        freezebut->onClick = [this]() {
+            if (const auto pos = processor.tryGetPlaybackPosition(Time::getMillisecondCounterHiRes()))
+                processor.seekPlayback(*pos);
+            flushPrebufferOnSettingChanges(true); // take the new state as the baseline: no second flush
+        };
+        freezebut->setColour(DrawableButton::backgroundColourId, Theme::panel);
+        freezebut->setColour(DrawableButton::backgroundOnColourId, Theme::freeze);
     }
 
 
@@ -234,12 +392,13 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
     m_groupviewport = std::make_unique<Viewport>();
     m_groupcontainer = std::make_unique<Component>();
     m_groupviewport->setViewedComponent(m_groupcontainer.get(), false);
+    // no visible scrollbars: the rows always use the full width (so they line up with the top bar, Stretch row
+    // and waveform); when the window is too short they still scroll with the mouse wheel
+    m_groupviewport->setScrollBarsShown(false, false, true, false);
 
     addAndMakeVisible(m_groupviewport.get());
 
     m_stretchgroup = std::make_unique<ParameterGroupComponent>("", -1, &processor, true);
-    m_stretchgroup->setBackgroundColor(Colour(0xcc332244));
-    m_stretchgroup->setSelectedBackgroundColor(Colour(0xff332244));
     m_stretchgroup->allowDisableFade = false;
     m_stretchgroup->setToggleEnabled( ! *processor.getBoolParameter(cpi_bypass_stretch));
     if (*processor.getBoolParameter(cpi_bypass_stretch)) {
@@ -250,6 +409,34 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
         removeChildComponent(m_parcomps[cpi_dryplayrate].get());
     }
     m_stretchgroup->addParameterComponent(m_parcomps[cpi_fftsize].get());
+    m_parcomps[cpi_fftsize]->setAccentColour(Theme::fftWindow); // matches the FFT window overlay on the waveform
+    // FFT size only reaches the engine on release, but the waveform's FFT band follows the slider while dragging
+    m_parcomps[cpi_fftsize]->getSlider()->onValueChange = [this]() { updateWaveformAudioInfo(); };
+    m_stretchgroup->addParameterComponent(m_parcomps[cpi_smear].get());
+    m_parcomps[cpi_smear]->setAccentColour(Theme::smear); // matches the smear shading on the waveform
+    m_parcomps[cpi_smear]->getSlider()->setTooltip("Phase randomness. 100% = classic PaulStretch wash, 0% = phase-coherent (closest to the source; at 1.0x almost the original).");
+    // stretch amount: snap to 1x and doublings, and give it more room than FFT size / Smear
+    m_parcomps[cpi_stretchamount]->getMySlider()->setSnapPoints({ 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0 });
+    m_parcomps[cpi_stretchamount]->getSlider()->setTooltip("Stretch factor. Snaps to 1x, 2x, 4x, 8x ... while dragging; hold Shift for in-between values.");
+    m_parcomps[cpi_stretchamount]->setLayoutFlex(1.8f);
+    m_parcomps[cpi_dryplayrate]->setLayoutFlex(1.8f);
+    // playback rate (shown when Stretch is off): 2 decimals, and snaps to normal speed and simple ratios;
+    // double-click (slider or label) resets to 1.0 = normal speed
+    m_parcomps[cpi_dryplayrate]->getSlider()->setNumDecimalPlacesToDisplay(2);
+    m_parcomps[cpi_dryplayrate]->getMySlider()->setSnapPoints({ 0.25, 0.5, 1.0, 2.0, 4.0 });
+    // FFT size: each 0.1 step doubles the window (with normal prebuffering), so snap there
+    m_parcomps[cpi_fftsize]->getSlider()->setNumDecimalPlacesToDisplay(2);
+    m_parcomps[cpi_fftsize]->getMySlider()->setSnapPoints({ 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9 });
+    m_parcomps[cpi_fftsize]->getSlider()->setTooltip("FFT window size: larger = smoother, smaller = more detailed/grainy. Each 0.1 step doubles the window; snaps there (hold Shift for in-between). Double-click to reset.");
+    // Smear: whole percent, snaps at quarters
+    m_parcomps[cpi_smear]->getSlider()->setNumDecimalPlacesToDisplay(0);
+    m_parcomps[cpi_smear]->getMySlider()->setSnapPoints({ 0.0, 25.0, 50.0, 75.0, 100.0 });
+    m_parcomps[cpi_dryplayrate]->getSlider()->setTooltip("Playback rate (1.0 = normal speed). Snaps to 0.25x, 0.5x, 1x, 2x, 4x; hold Shift for in-between values. Double-click to reset.");
+    // the primary stretch controls get bold labels
+    m_parcomps[cpi_stretchamount]->setLabelBold(true);
+    m_parcomps[cpi_dryplayrate]->setLabelBold(true);
+    m_parcomps[cpi_fftsize]->setLabelBold(true);
+    m_parcomps[cpi_smear]->setLabelBold(true);
     m_stretchgroup->EnabledChangedCallback = [this]() {
         toggleBool(processor.getBoolParameter(cpi_bypass_stretch));
         m_stretchgroup->setToggleEnabled( ! *processor.getBoolParameter(cpi_bypass_stretch));
@@ -317,7 +504,9 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 
     auto psgroup = std::make_unique<ParameterGroupComponent>("", PitchShiftGroup, &processor);
     psgroup->addParameterComponent(m_parcomps[cpi_pitchshift].get());
-    psgroup->EnabledChangedCallback = [this]() {
+    // semitones: snap to octaves (and unison) while dragging; Shift bypasses the snapping
+    m_parcomps[cpi_pitchshift]->getMySlider()->setSnapPoints({ -36.0, -24.0, -12.0, 0.0, 12.0, 24.0, 36.0 });
+    m_parcomps[cpi_pitchshift]->getSlider()->setTooltip("Pitch shift in semitones (12 = one octave). Snaps to octaves while dragging; hold Shift for fine values.");    psgroup->EnabledChangedCallback = [this]() {
         processor.setDirty();
     };
     m_groupcontainer->addAndMakeVisible(psgroup.get());
@@ -334,6 +523,11 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
     auto filtgroup = std::make_unique<ParameterGroupComponent>("", FilterGroup, &processor);
     filtgroup->addParameterComponent(m_parcomps[cpi_filter_low].get());
     filtgroup->addParameterComponent(m_parcomps[cpi_filter_high].get());
+    filtgroup->addParameterComponent(m_parcomps[cpi_filter_tame].get());
+    m_parcomps[cpi_filter_tame]->getSlider()->setTooltip(
+        "Softly pulls down narrow peaks that stick out above their surroundings (whistles, ringing, thin harmonics). "
+        "Higher values catch smaller peaks and reduce them more. Broad tone colour is kept. 0 = off.");
+    m_parcomps[cpi_filter_tame]->getSlider()->setNumDecimalPlacesToDisplay(0);
     if (auto * slid = m_parcomps[cpi_filter_low]->getSlider()) {
         slid->setNumDecimalPlacesToDisplay(0);
     }
@@ -354,6 +548,28 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
     m_groupcontainer->addAndMakeVisible(compgroup.get());
     m_pargroups.insert( {CompressGroup, std::move(compgroup) });
 
+    // Ratios and Free filter are edited in their own tabs, but get a row here so they
+    // take part in the processing order like every other module.
+    for (auto [gid, title] : { std::pair<int, const char*>{ RatiosGroup, "Ratio mixer" },
+                               std::pair<int, const char*>{ FreeFilterGroup, "Free filter" } }) {
+        auto tabgroup = std::make_unique<ParameterGroupComponent>(title, gid, &processor);
+        tabgroup->EnabledChangedCallback = [this]() {
+            processor.setDirty();
+        };
+        tabgroup->Clicked = [this, gid = gid]() { showSpectralGroupTab(gid); };
+        tabgroup->setTooltip(String("Click to show or hide the ") + title + " editor, drag to change the processing order.");
+        tabgroup->setExpandableContent(gid == RatiosGroup ? (Component*)&m_ratiomixeditor : (Component*)&m_free_filter_component,
+                                       gid == RatiosGroup ? 240 : 260);
+        tabgroup->ExpandedChanged = [this]() { resized(); };
+        tabgroup->setResetAction([this, gid = gid]() { resetSpectralModule(gid); });
+        m_groupcontainer->addAndMakeVisible(tabgroup.get());
+        m_pargroups.insert({ gid, std::move(tabgroup) });
+    }
+
+    for (auto& group : m_pargroups) {
+        setupSpectralGroupReordering(group.second.get());
+    }
+
 
 	//m_parcomps[cpi_dryplayrate]->getSlider()->setSkewFactorFromMidPoint(1.0);
 	//addAndMakeVisible(&m_specvis);
@@ -368,61 +584,40 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 	m_wavecomponent.ViewRangeChangedCallback = [this](Range<double> rng)
 	{
 		m_zs.setRange(rng, false);
+		processor.m_wave_view_range = rng;
 	};
 	m_wavecomponent.TimeSelectionChangedCallback = [this](Range<double> range, int which)
 	{
 		*processor.getFloatParameter(cpi_soundstart) = range.getStart();
 		*processor.getFloatParameter(cpi_soundend) = range.getEnd();
-	};
-	m_wavecomponent.CursorPosCallback = [this]()
-	{
-		return processor.getStretchSource()->getInfilePositionPercent();
+		if (which == 2)
+			return; // another region became active: the click or drag that caused it decides where to play
+		// when a selection change is finished (mouse released), flush the prebuffer by seeking: otherwise
+		// audio already rendered from the old range keeps playing for a while. Stay at the current position
+		// if it's inside the new selection, else start at its beginning.
+		const double now = Time::getMillisecondCounterHiRes();
+		const auto pos = processor.tryGetPlaybackPosition(now);
+		if (which == 1)
+		{
+			processor.setPlayRangeAndSeek(range, pos && range.contains(*pos) ? *pos : playStartFor(range));
+			m_lastSelectionFlush = now;
+		}
+		else if (pos && !range.contains(*pos) && now - m_lastSelectionFlush > 150.0)
+		{
+			// while dragging/redrawing: once playback falls outside the selection, jump to its start
+			// (throttled, so moving the selection auditions it without stuttering)
+			processor.setPlayRangeAndSeek(range, playStartFor(range));
+			m_lastSelectionFlush = now;
+		}
 	};
 	m_wavecomponent.SeekCallback = [this](double pos)
 	{
-		if (processor.getStretchSource()->getPlayRange().contains(pos))
-			processor.getStretchSource()->seekPercent(pos);
-	};
-	
-	m_spec_order_ed.setSource(processor.getStretchSource());
-	addAndMakeVisible(&m_spec_order_ed);
-
-
-	m_spec_order_ed.ModuleSelectedCallback = [this](int id)
-	{
-        auto nowtime = Time::getMillisecondCounterHiRes() * 1e-3;
-
-        if (m_lastspec_select_group == id && nowtime < m_lastspec_select_time + 0.5) {
-            // double click toggles enabled
-            setSpectrumProcGroupEnabled(id, !isSpectrumProcGroupEnabled(id));
-        }
-        m_lastspec_select_group = id;
-        m_lastspec_select_time = nowtime;
-
-        if (id == FreeFilterGroup) {
-            if (isSpectrumProcGroupEnabled(id) && !m_shortMode) {
-                m_wavefilter_tab.setCurrentTabIndex(2);
-            }
-        } else if (id == RatiosGroup) {
-            if (isSpectrumProcGroupEnabled(id) && !m_shortMode) {
-                m_wavefilter_tab.setCurrentTabIndex(1);
-            }
-        }
-
-		for (int i = 0; i < m_parcomps.size(); ++i)
-		{
-			if (m_parcomps[i] != nullptr)
-			{
-                if (m_parcomps[i]->m_group_id == id)
-					m_parcomps[i]->setHighLighted(true);
-				else
-					m_parcomps[i]->setHighLighted(false);
-			}
-		}
-	};
-	m_spec_order_ed.ModuleOrderOrEnabledChangedCallback = [this]()
-	{
-		processor.setDirty();
+		// inside the selection: play it from there. Outside it: play the file from there and keep the selection
+		const auto selection = processor.getTimeSelection();
+		if (pos >= selection.getStart() - 1.0e-4 && pos <= selection.getEnd() + 1.0e-4) // the parameters are rounded to 0.0001
+			processor.setPlayRangeAndSeek(selection, pos);
+		else if (pos >= 0.0 && pos <= 1.0)
+			processor.playOutsideSelection(pos);
 	};
 	
 	m_ratiomixeditor.GetParameterValue = [this](int which, int index)
@@ -476,52 +671,43 @@ PaulstretchpluginAudioProcessorEditor::PaulstretchpluginAudioProcessorEditor(Pau
 	};
 	m_wave_container->addAndMakeVisible(&m_wavecomponent);
 
-    auto tabbgcol = Colour(0xff303030);
-
-	m_wavefilter_tab.addTab("Waveform", tabbgcol, m_wave_container, true);
-	m_wavefilter_tab.addTab("Ratio mixer", tabbgcol, &m_ratiomixeditor, false);
-	m_wavefilter_tab.addTab("Free filter", tabbgcol, &m_free_filter_component, false);
+	// transparent page: the waveform draws its own rounded card, and the editor background shows around it
+	m_wavefilter_tab.addTab("Waveform", Colours::transparentBlack, m_wave_container, true);
+	// Ratio mixer and Free filter are edited in their (expandable) rows now; the bottom shows only the waveform
 	//m_wavefilter_tab.addTab("Spectrum", Colours::white, &m_sonogram, false);
 
 
-#if 1
-    // TODO
-    auto * ratiotoggle = new DrawableButton("rt", DrawableButton::ImageFitted);
-    std::unique_ptr<Drawable> powerimg(Drawable::createFromImageData(BinaryData::power_svg, BinaryData::power_svgSize));
-    std::unique_ptr<Drawable> powerselimg(Drawable::createFromImageData(BinaryData::power_sel_svg, BinaryData::power_sel_svgSize));
-    ratiotoggle->setImages(powerimg.get(), nullptr, nullptr, nullptr, powerselimg.get());
-    ratiotoggle->setClickingTogglesState(true);
-    ratiotoggle->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
-    ratiotoggle->setColour(DrawableButton::backgroundOnColourId, Colours::transparentBlack);
-    ratiotoggle->setSize(32,32);
-    ratiotoggle->onClick = [this]() {
-        setSpectrumProcGroupEnabled(RatiosGroup, !isSpectrumProcGroupEnabled(RatiosGroup));
-    };
-
-    auto * fftoggle = new DrawableButton("rt", DrawableButton::ImageFitted);
-    fftoggle->setImages(powerimg.get(), nullptr, nullptr, nullptr, powerselimg.get());
-    fftoggle->setClickingTogglesState(true);
-    fftoggle->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
-    fftoggle->setColour(DrawableButton::backgroundOnColourId, Colours::transparentBlack);
-    fftoggle->setSize(32,32);
-    fftoggle->onClick = [this]() {
-        setSpectrumProcGroupEnabled(FreeFilterGroup, !isSpectrumProcGroupEnabled(FreeFilterGroup));
-    };
-
-    m_wavefilter_tab.getTabbedButtonBar().getTabButton(1)->setExtraComponent(ratiotoggle, TabBarButton::ExtraComponentPlacement::beforeText);
-    m_wavefilter_tab.getTabbedButtonBar().getTabButton(2)->setExtraComponent(fftoggle, TabBarButton::ExtraComponentPlacement::beforeText);
-#endif
+	m_wavefilter_tab.setTabBarDepth(0); // no tab bar unless the controls get their own tab (very short windows)
 
 	addAndMakeVisible(&m_wavefilter_tab);
+
+    // clicking these must not take keyboard focus: Space should always reach the editor (play/pause)
+    for (Component* c : std::initializer_list<Component*>{ &m_import_button, &m_render_button, &m_settings_button,
+                                                           m_rewind_button.get(), m_recordingButton.get(), &m_perfmeter })
+        if (c != nullptr) {
+            c->setWantsKeyboardFocus(false);
+            c->setMouseClickGrabsKeyboardFocus(false);
+        }
 
     auto defbounds = processor.getLastPluginBounds();
 
     setSize (defbounds.getWidth(), defbounds.getHeight());
 
+    // grow the window on load so all controls fit (resized() above computed m_fitHeight), capped to the screen
+    if (m_fitHeight > getHeight()) {
+        int maxh = 4000;
+        if (auto* display = Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            maxh = display->userArea.getHeight() - 60;
+        const int newh = jmin(m_fitHeight, maxh);
+        if (newh > getHeight())
+            setSize(getWidth(), newh);
+    }
+
     startTimer(1, 100);
 	startTimer(2, 1000);
 	startTimer(3, 200);
-	m_wavecomponent.startTimer(100);
+	startTimer(5, 30); // watches for setting changes to flush the prebuffer
+	m_wavecomponent.setTimerEnabled(true);
 
 
     setResizeLimits(320, 430, 40000, 4000);
@@ -538,6 +724,187 @@ PaulstretchpluginAudioProcessorEditor::~PaulstretchpluginAudioProcessorEditor()
     LookAndFeel::setDefaultLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
 	//Logger::writeToLog("PaulX Editor destroyed");
+}
+
+// Spectral settings, module power and order are applied while audio is rendered ahead into the prebuffer,
+// so after a change the queued (old) audio would keep playing for a while. When the user changes something,
+// flush the queue by seeking to the current position, so the change is heard right away.
+void PaulstretchpluginAudioProcessorEditor::flushPrebufferOnSettingChanges(bool snapshotOnly)
+{
+    const double now = Time::getMillisecondCounterHiRes();
+    // user activity: a button held now (dragging), or a click in the last moment (quick clicks between timer ticks)
+    const auto sinceLastMouseDownMs = (Time::getCurrentTime() - Desktop::getInstance().getMainMouseSource().getLastMouseDownTime()).inMilliseconds();
+    if (ModifierKeys::currentModifiers.isAnyMouseButtonDown() || sinceLastMouseDownMs < 500)
+        m_lastUserMouseActivity = now;
+
+    // snapshot of everything that shapes the processed sound (transport and selection excluded:
+    // the selection already flushes on its own)
+    // which module a parameter belongs to (-1 = not a switchable spectral module)
+    auto moduleOf = [] (int i) -> int {
+        switch (i)
+        {
+            case cpi_numharmonics: case cpi_harmonicsfreq: case cpi_harmonicsbw: case cpi_harmonicsgauss: return HarmonicsGroup;
+            case cpi_tonalvsnoisebw: case cpi_tonalvsnoisepreserve: return TonalNoiseGroup;
+            case cpi_frequencyshift: return FrequencyShiftGroup;
+            case cpi_pitchshift: return PitchShiftGroup;
+            case cpi_spreadamount: return FrequencySpreadGroup;
+            case cpi_filter_low: case cpi_filter_high: case cpi_filter_tame: return FilterGroup;
+            case cpi_compress: return CompressGroup;
+            default: break;
+        }
+        if ((i >= cpi_octavesm2 && i <= cpi_octaves2) || (i >= cpi_octaves_extra1 && i <= cpi_octaves_ratio7))
+            return RatiosGroup;
+        if (i >= cpi_freefilter_shiftx && i <= cpi_freefilter_randomy_amount)
+            return FreeFilterGroup;
+        return -1;
+    };
+    const bool binauralOn = processor.getBoolParameter(cpi_binauralbeats)->get();
+
+    std::vector<float> snapshot;
+    const auto& pars = processor.getParameters();
+    snapshot.reserve((size_t)pars.size() + 16);
+    for (int i = 0; i < pars.size(); ++i)
+    {
+        if (i == cpi_pause_enabled || i == cpi_capture_trigger || i == cpi_rewind || i == cpi_soundstart
+            || i == cpi_soundend || i == cpi_passthrough || i == cpi_looping_enabled)
+            continue;
+        // settings of a switched-off module don't change the sound: ignore them (switching the module on/off
+        // itself still counts, through its enable parameter)
+        if (const int module = moduleOf(i); module >= 0 && !isSpectrumProcGroupEnabled(module))
+            continue;
+        if (!binauralOn && (i == cpi_binauralbeats_mono || i == cpi_binauralbeats_freq || i == cpi_binauralbeats_mode))
+            continue;
+        snapshot.push_back(pars[i]->getValue());
+    }
+    for (auto& sp : processor.getStretchSource()->getSpectrumProcessOrder())
+        snapshot.push_back((float)sp.m_index);
+
+    if (snapshotOnly)
+    {
+        // caller already flushed: just record the current state
+        m_lastSettingsSnapshot = std::move(snapshot);
+        m_settingsFlushPending = false;
+        m_lastSettingsFlush = now;
+        return;
+    }
+
+    if (!m_lastSettingsSnapshot.empty() && snapshot != m_lastSettingsSnapshot
+        && now - m_lastUserMouseActivity < 1000.0) // only for the user's own edits, not host automation
+    {
+        m_settingsFlushPending = true;
+        m_lastSettingsChange = now;
+    }
+    m_lastSettingsSnapshot = std::move(snapshot);
+
+    // first change: immediately; while dragging: at most every 100 ms (faster leaves no time to refill and
+    // turns dragging into near-silence); and once more 60 ms after the value settles
+    if (m_settingsFlushPending && (now - m_lastSettingsFlush > 100.0 || now - m_lastSettingsChange >= 60.0))
+    {
+        m_settingsFlushPending = false;
+        m_lastSettingsFlush = now;
+        if (const auto pos = processor.tryGetPlaybackPosition(now))
+            processor.seekPlayback(*pos);
+    }
+}
+
+void PaulstretchpluginAudioProcessorEditor::updateWaveformAudioInfo()
+{
+    // use the FFT slider's live value (the parameter itself only changes when the slider is released)
+    float fftpar = *processor.getFloatParameter(cpi_fftsize);
+    if (auto* slid = m_parcomps[cpi_fftsize]->getSlider())
+        fftpar = (float)slid->getValue();
+    m_wavecomponent.setAudioInfo(processor.getSampleRateChecked(), processor.getStretchSource()->getLastSeekPos(),
+        processor.getFFTSizeForParameter(fftpar));
+}
+
+void PaulstretchpluginAudioProcessorEditor::resetSpectralModule(int groupid)
+{
+    auto resetParam = [this](int index) {
+        auto* par = processor.getParameters()[index];
+        par->beginChangeGesture();
+        par->setValueNotifyingHost(par->getDefaultValue());
+        par->endChangeGesture();
+    };
+    if (groupid == RatiosGroup) {
+        // the mixer's levels and ratios
+        for (int i = cpi_octavesm2; i <= cpi_octaves2; ++i) resetParam(i);
+        for (int i = cpi_octaves_extra1; i <= cpi_octaves_ratio7; ++i) resetParam(i);
+        m_ratiomixeditor.repaint();
+    }
+    else if (groupid == FreeFilterGroup) {
+        // the drawn curve back to its default shape, and the shift/scale/tilt/random settings
+        processor.m_free_filter_envelope->ResetEnvelope();
+        for (int i = cpi_freefilter_shiftx; i <= cpi_freefilter_randomy_amount; ++i) resetParam(i);
+        m_free_filter_component.repaint();
+    }
+    processor.setDirty();
+}
+
+void PaulstretchpluginAudioProcessorEditor::showSpectralGroupTab(int groupid)
+{
+    // the Ratio mixer / Free filter rows open and close their editor in place
+    if (auto it = m_pargroups.find(groupid); it != m_pargroups.end())
+        it->second->setExpanded(!it->second->isExpanded());
+}
+
+std::vector<int> PaulstretchpluginAudioProcessorEditor::getSpectralOrderIds()
+{
+    std::vector<int> ids;
+    for (auto& sp : processor.getStretchSource()->getSpectrumProcessOrder())
+        ids.push_back((int)sp.m_index);
+    return ids;
+}
+
+void PaulstretchpluginAudioProcessorEditor::setupSpectralGroupReordering(ParameterGroupComponent* group)
+{
+    group->setReorderable(true);
+    group->ReorderDragStarted = [this, group](const MouseEvent& e) {
+        m_dragGroupOffsetY = e.getEventRelativeTo(group).getPosition().y;
+        group->setDragHighlighted(true);
+    };
+    group->ReorderDragged = [this, group](const MouseEvent& e) {
+        dragSpectralGroup(group, e);
+    };
+    group->ReorderDragEnded = [group]() {
+        group->setDragHighlighted(false);
+    };
+}
+
+void PaulstretchpluginAudioProcessorEditor::dragSpectralGroup(ParameterGroupComponent* group, const MouseEvent& e)
+{
+    auto order = processor.getStretchSource()->getSpectrumProcessOrder();
+    int cur = -1;
+    for (int i = 0; i < (int)order.size(); ++i)
+        if ((int)order[i].m_index == group->groupId)
+            cur = i;
+    if (cur < 0)
+        return;
+
+    auto groupAt = [&](int i) -> ParameterGroupComponent* {
+        auto it = m_pargroups.find((int)order[i].m_index);
+        return it != m_pargroups.end() ? it->second.get() : nullptr;
+    };
+
+    // centre of where the dragged row would be if it followed the mouse
+    const int mousey = e.getEventRelativeTo(m_groupcontainer.get()).getPosition().y;
+    const int centre = mousey - m_dragGroupOffsetY + group->getHeight() / 2;
+
+    int target = cur;
+    if (cur + 1 < (int)order.size()) {
+        if (auto* below = groupAt(cur + 1); below && centre > below->getBounds().getCentreY())
+            target = cur + 1;
+    }
+    if (target == cur && cur > 0) {
+        if (auto* above = groupAt(cur - 1); above && centre < above->getBounds().getCentreY())
+            target = cur - 1;
+    }
+    if (target == cur)
+        return;
+
+    std::swap(order[cur], order[target]);
+    processor.getStretchSource()->setSpectrumProcessOrder(order);
+    processor.setDirty();
+    resized();
 }
 
 bool PaulstretchpluginAudioProcessorEditor::isSpectrumProcGroupEnabled(int groupid)
@@ -565,16 +932,89 @@ void PaulstretchpluginAudioProcessorEditor::setSpectrumProcGroupEnabled(int grou
 
 
 
+void PaulstretchpluginAudioProcessorEditor::updateFileNames()
+{
+    const auto source = processor.getAudioFile();
+    const auto fileName = source.isLocalFile() ? source.getLocalFile().getFileName()
+        : URL::removeEscapeChars(source.getFileName());
+    const bool captured = fileName.isEmpty() && processor.getStretchSource()->isAudioBufferInputSource()
+        && processor.m_thumb != nullptr && processor.m_thumb->getTotalLength() > 0.0;
+    const String name = fileName.isNotEmpty() ? fileName : captured ? "Captured audio" : "No file loaded";
+    if (source == m_displayed_source && name == m_input_filename.getText())
+        return;
+
+    m_displayed_source = source;
+    m_input_filename.setText(name, dontSendNotification);
+    m_output_filename.setText(fileName.isNotEmpty() || captured
+        ? RenderSettingsComponent::suggestOutputFile(processor).getFileName() : String{}, dontSendNotification);
+}
+
 void PaulstretchpluginAudioProcessorEditor::showRenderDialog()
 {
-	auto contentraw =  new RenderSettingsComponent(&processor);
+	// toggle: a second click on "Export" closes it
+	if (m_renderOverlay) { closePanels(); return; }
+	closePanels();
 
-    int prefw = jmin(contentraw->getPreferredWidth(), getWidth() - 40);
-    int prefh = jmin(contentraw->getPreferredHeight(), getHeight() - 10);
-	contentraw->setSize(prefw, prefh);
-	std::unique_ptr<Component> content(contentraw);
-	auto & cb = CallOutBox::launchAsynchronously(std::move(content), m_render_button.getBounds(), this, false);
-    cb.setDismissalMouseClicksAreAlwaysConsumed(true);
+	auto settings = std::make_unique<RenderSettingsComponent>(&processor);
+	settings->setTransparentBackground(true);
+	m_renderSettings = settings.get();
+	m_output_filename.setText(m_renderSettings->getSuggestedOutputFile().getFileName(), dontSendNotification);
+	m_renderOverlay = std::make_unique<PanelOverlay>("Export", m_renderSettings, std::move(settings));
+	auto* rs = m_renderSettings;
+	m_renderOverlay->getContentHeight = [rs]() { return rs->getPreferredHeight(); };
+
+	SafePointer<PaulstretchpluginAudioProcessorEditor> safeThis(this);
+	auto close = [safeThis]() {
+		// deferred: the panel may be in the middle of handling the click that closes it
+		MessageManager::callAsync([safeThis]() { if (safeThis) safeThis->closePanels(); });
+	};
+	m_renderOverlay->onDismiss = close;
+	m_renderSettings->onRenderStarted = close;
+
+	addAndMakeVisible(m_renderOverlay.get());
+	layoutPanels();
+	m_renderOverlay->toFront(true);
+	updatePanelButtons();
+}
+
+void PaulstretchpluginAudioProcessorEditor::closePanels(Component* except)
+{
+	if (m_renderOverlay && m_renderOverlay.get() != except) { m_renderOverlay.reset(); m_renderSettings = nullptr; }
+	if (m_settingsOverlay && m_settingsOverlay.get() != except) m_settingsOverlay.reset();
+	if (m_filechooser && m_filechooser.get() != except && m_filechooser->isVisible()) m_filechooser->setVisible(false);
+	updatePanelButtons();
+	if (except == nullptr && isShowing())
+		grabKeyboardFocus(); // back to the editor, so Space plays/pauses again
+}
+
+void PaulstretchpluginAudioProcessorEditor::updatePanelButtons()
+{
+	m_import_button.setToggleState(m_filechooser && m_filechooser->isVisible(), dontSendNotification);
+	m_render_button.setToggleState(m_renderOverlay != nullptr, dontSendNotification);
+	m_settings_button.setToggleState(m_settingsOverlay != nullptr, dontSendNotification);
+}
+
+void PaulstretchpluginAudioProcessorEditor::layoutPanels()
+{
+	// panels cover the area below the top bar, each one under the button that opened it
+	const auto area = getLocalBounds().withTrimmedTop(m_topBarBottom);
+	const int panelw = jmin(area.getWidth(), jlimit(320, 580, roundToInt(area.getWidth() * 0.55f)));
+	if (m_filechooser && m_filechooser->isVisible()) {
+		m_filechooser->setBounds(area);
+		m_filechooser->setPanelX(m_import_button.getX() - 8 - area.getX());
+		m_filechooser->toFront(false);
+	}
+	if (m_renderOverlay) {
+		m_renderOverlay->setBounds(area);
+		m_renderOverlay->setPanelPlacement(m_render_button.getX() - 8, panelw);
+		m_renderOverlay->toFront(false);
+	}
+	if (m_settingsOverlay) {
+		const int w = jmin(area.getWidth(), 460);
+		m_settingsOverlay->setBounds(area);
+		m_settingsOverlay->setPanelPlacement(m_settings_button.getRight() + 8 - w, w); // right-aligned under Settings
+		m_settingsOverlay->toFront(false);
+	}
 }
 
 void PaulstretchpluginAudioProcessorEditor::showAudioSetup()
@@ -586,72 +1026,31 @@ void PaulstretchpluginAudioProcessorEditor::showAudioSetup()
 
 void PaulstretchpluginAudioProcessorEditor::showSettings(bool flag)
 {
-    DBG("Got settings click");
+	// toggle: the same panel style as Input and Output, under the Settings button
+	if (!flag || m_settingsOverlay) { if (m_settingsOverlay) closePanels(); return; }
+	closePanels();
 
-    if (flag && settingsCalloutBox == nullptr) {
-        
-        //Viewport * wrap = new Viewport();
-        
-        Component* dw = this;
-        
-#if JUCE_IOS || JUCE_ANDROID
-        int defWidth = 320;
-        int defHeight = 420;
-#else
-        int defWidth = 340;
-        int defHeight = 400;
-#endif
-        
+	if (!m_optionsView) {
+		m_optionsView = std::make_unique<OptionsView>(processor, getAudioDeviceManager);
+		m_optionsView->updateSliderSnap = [this]() { updateAllSliders(); };
+		m_optionsView->addComponentListener(this);
+	}
+	// presize so the preferred height gets calculated
+	m_optionsView->setBounds(0, 0, 440, 400);
+	m_optionsView->updateState();
 
-        bool firsttime = false;
-        if (!m_optionsView) {
-            m_optionsView = std::make_unique<OptionsView>(processor, getAudioDeviceManager);
-            m_optionsView->updateSliderSnap = [this]() {  updateAllSliders();  };
-            //m_optionsView->saveSettingsIfNeeded = [this]() {  if (saveSettingsIfNeeded) saveSettingsIfNeeded();  };
-            m_optionsView->addComponentListener(this);
-            firsttime = true;
-        }
-
-        // presize it so the preferred gets calculated
-        m_optionsView->setBounds(Rectangle<int>(0,0,defWidth,defHeight));
-        
-        auto prefbounds = m_optionsView->getPreferredContentBounds();
-
-        defHeight = prefbounds.getHeight();
-
-        defWidth = jmin(defWidth + 8, dw->getWidth() - 30);
-        defHeight = jmin(defHeight + 8, dw->getHeight() - 90); // 24
-
-
-        auto wrap = std::make_unique<Component>();
-
-        wrap->addAndMakeVisible(m_optionsView.get());
-
-        m_optionsView->setBounds(Rectangle<int>(0,0,defWidth,defHeight));
-
-        wrap->setSize(defWidth,defHeight);
-
-        m_optionsView->updateState();        
-       
-        Rectangle<int> bounds =  dw->getLocalArea(nullptr, m_settings_button.getScreenBounds().reduced(10));
-        DBG("callout bounds: " << bounds.toString());
-        settingsCalloutBox = & CallOutBox::launchAsynchronously (std::move(wrap), bounds , dw, false);
-        if (CallOutBox * box = dynamic_cast<CallOutBox*>(settingsCalloutBox.get())) {
-            box->setDismissalMouseClicksAreAlwaysConsumed(true);
-        }
-
-        settingsClosedTimestamp = 0;
-
-        m_optionsView->grabInitialFocus();
-
-    }
-    else {
-        // dismiss it
-        if (CallOutBox * box = dynamic_cast<CallOutBox*>(settingsCalloutBox.get())) {
-            box->dismiss();
-            settingsCalloutBox = nullptr;
-        }
-    }
+	m_settingsOverlay = std::make_unique<PanelOverlay>("Settings", m_optionsView.get());
+	auto* ov = m_optionsView.get();
+	m_settingsOverlay->getContentHeight = [ov]() { return ov->getPreferredContentBounds().getHeight(); };
+	SafePointer<PaulstretchpluginAudioProcessorEditor> safeThis(this);
+	m_settingsOverlay->onDismiss = [safeThis]() {
+		MessageManager::callAsync([safeThis]() { if (safeThis) safeThis->closePanels(); });
+	};
+	addAndMakeVisible(m_settingsOverlay.get());
+	layoutPanels();
+	m_settingsOverlay->toFront(true);
+	m_optionsView->grabInitialFocus();
+	updatePanelButtons();
 }
 
 void PaulstretchpluginAudioProcessorEditor::componentParentHierarchyChanged (Component& component)
@@ -682,16 +1081,15 @@ void PaulstretchpluginAudioProcessorEditor::updateAllSliders()
 
 void PaulstretchpluginAudioProcessorEditor::paint (Graphics& g)
 {
-    // g.fillAll(Colour(0xff404040));
-    g.fillAll(Colour(0xff101010));
+    g.fillAll(Theme::canvas);
 }
 
 void PaulstretchpluginAudioProcessorEditor::resized()
 {
     auto bounds = getLocalBounds();
 
-    bounds.reduce(4, 0);
-    //bounds.removeFromRight(4);
+    bounds.reduce(getWidth() >= 700 ? 8 : 4, 0);
+    bounds.removeFromTop(8); // top padding, like the sides
 
     int w = bounds.getWidth();
     int rowheight = 24;
@@ -700,7 +1098,6 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     int minw = w / 3;
     int toggleminw = 90;
     int minh = 32;
-    int buttw = 60;
     int buttminw = 36;
     int minitemw = 260;
     int margin = 1;
@@ -725,16 +1122,78 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     topbox.flexWrap = FlexBox::Wrap::wrap;
     topbox.alignContent = FlexBox::AlignContent::flexStart;
 
-    topbox.items.add(FlexItem(buttw, buttonrowheight, m_import_button).withMargin(1).withFlex(1).withMaxWidth(130));
-    topbox.items.add(FlexItem(buttw, buttonrowheight, m_settings_button).withMargin(1).withFlex(1).withMaxWidth(130));
-    topbox.items.add(FlexItem(buttw, buttonrowheight, m_render_button).withMargin(1).withFlex(1).withMaxWidth(130));
+    const int inputButtonMinWidth = 80;
+    const int outputButtonMinWidth = 84;
+    const int recordWidth = 40;
+    const int recordTimeWidth = 46;
+    const int captionHeight = 18;
+    const int fileSectionHeight = buttonrowheight + 2 + captionHeight;
+    const int inputMinWidth = inputButtonMinWidth + recordWidth + 4;
+    const int outputMinWidth = outputButtonMinWidth + recordWidth + recordTimeWidth + 4;
+
+    FlexBox inputActions;
+    inputActions.items.add(FlexItem(recordWidth, buttonrowheight, *m_parcomps[cpi_capture_trigger]).withMargin(1));
+    inputActions.items.add(FlexItem(inputButtonMinWidth, buttonrowheight, m_import_button).withMargin(1).withFlex(1));
+
+    FlexBox inputBox;
+    inputBox.flexDirection = FlexBox::Direction::column;
+    inputBox.items.add(FlexItem(inputMinWidth, buttonrowheight + 2, inputActions));
+    // indent past the capture button so the name sits under "Input file", like the output name under its button
+    inputBox.items.add(FlexItem(0, captionHeight, m_input_filename).withMargin({0, 6, 0, (float)(recordWidth + 2 + 6)}));
+
+    FlexBox outputActions;
+    outputActions.items.add(FlexItem(outputButtonMinWidth, buttonrowheight, m_render_button).withMargin(1).withFlex(1));
+    outputActions.items.add(FlexItem(recordWidth, buttonrowheight, *m_recordingButton).withMargin(1));
+    outputActions.items.add(FlexItem(recordTimeWidth, buttonrowheight, *m_fileRecordingLabel));
+
+    FlexBox outputBox;
+    outputBox.flexDirection = FlexBox::Direction::column;
+    outputBox.items.add(FlexItem(outputMinWidth, buttonrowheight + 2, outputActions));
+    outputBox.items.add(FlexItem(0, captionHeight, m_output_filename).withMargin({0, 6, 0, 6}));
+
+    FlexBox fileBox;
+    fileBox.items.add(FlexItem(inputMinWidth, fileSectionHeight, inputBox).withFlex(1));
+    fileBox.items.add(FlexItem(outputMinWidth, fileSectionHeight, outputBox).withFlex(1).withMargin({0, 0, 0, 4}));
+    topbox.items.add(FlexItem(inputMinWidth + outputMinWidth + 4, fileSectionHeight, fileBox).withFlex(2).withMaxWidth(520));
 
     topbox.items.add(FlexItem(4, 4));
-    topbox.items.add(FlexItem(80, buttonrowheight, m_perfmeter).withMargin(1).withFlex(1).withMaxWidth(110).withMaxHeight(24).withAlignSelf(FlexItem::AlignSelf::center));
-    topbox.items.add(FlexItem(140, 26, m_info_label).withMargin(1).withFlex(2));
+
+    // middle controls: transport centred between the file buttons and the options, Prebuffer / Peak limiter /
+    // Monitor input on the right next to Settings
+    FlexBox middlebox;
+    middlebox.flexDirection = FlexBox::Direction::row;
+    middlebox.justifyContent = FlexBox::JustifyContent::flexStart; // transport left, options pushed right (next to Settings)
+    middlebox.alignItems = FlexBox::AlignItems::flexStart; // everything top-aligned with the file buttons
+    // these stay exactly button-row height at the top, level with the file buttons (never stretched to the tall transport)
+    auto topRowItem = [&] (FlexItem item) {
+        return item.withMargin(1).withMaxHeight((float)buttonrowheight).withAlignSelf(FlexItem::AlignSelf::flexStart);
+    };
+    // transport buttons, grouped tightly and as tall as the whole file section (button + file name line)
+    const int transportw = 50;
+    const int transporth = fileSectionHeight - 2;
+    middlebox.items.add(FlexItem(14, 4).withFlex(1)); // equal flexible space on both sides centres the transport
+    middlebox.items.add(FlexItem(transportw, transporth, *m_rewind_button).withMargin(1));
+    middlebox.items.add(FlexItem(transportw, transporth, *m_parcomps[cpi_pause_enabled]).withMargin(1));
+    middlebox.items.add(FlexItem(transportw, transporth, *m_parcomps[cpi_looping_enabled]).withMargin(1));
+    middlebox.items.add(FlexItem(transportw, transporth, *m_parcomps[cpi_reverse]).withMargin(1)); // direction
+    middlebox.items.add(FlexItem(transportw, transporth, *m_parcomps[cpi_freeze]).withMargin(1));
+    // status messages live in the flexible space on the right of the transport (same flex as the left space)
+    middlebox.items.add(topRowItem(FlexItem(14, buttonrowheight, m_info_label).withFlex(1)));
+    middlebox.items.add(topRowItem(FlexItem(150, buttonrowheight, m_perfmeter))); // room for "Prebuffer · Very large"
+    middlebox.items.add(topRowItem(FlexItem(116, buttonrowheight, *m_parcomps[cpi_peak_limiter])));
+    middlebox.items.add(topRowItem(FlexItem(118, buttonrowheight, *m_parcomps[cpi_passthrough])));
+    middlebox.items.add(FlexItem(6, 4)); // small gap before Settings
+    // top-aligned at button-row height so it lines up with the Import/Render buttons, not their captions
+    topbox.items.add(FlexItem(5 * (transportw + 2) + 28 + 152 + 118 + 120, fileSectionHeight, middlebox).withFlex(1).withAlignSelf(FlexItem::AlignSelf::flexStart));
+
+    topbox.items.add(FlexItem(98, buttonrowheight, m_settings_button).withMargin(1)
+        .withAlignSelf(FlexItem::AlignSelf::flexStart));
 
     topbox.performLayout(Rectangle<int>(0,0,w - 2*margin,400)); // test run to calculate actual used height
-    int topboxh = topbox.items.getLast().currentBounds.getBottom() + + topbox.items.getLast().margin.bottom;
+    float topboxBottom = 0.0f;
+    for (const auto& item : topbox.items)
+        topboxBottom = jmax(topboxBottom, item.currentBounds.getBottom() + item.margin.bottom);
+    const int topboxh = roundToInt(topboxBottom);
 
 
     FlexBox togglesbox;
@@ -742,50 +1201,25 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     togglesbox.flexWrap = FlexBox::Wrap::wrap;
     togglesbox.alignContent = FlexBox::AlignContent::flexStart;
 
-    togglesbox.items.add(FlexItem(buttminw, buttonrowheight, *m_parcomps[cpi_capture_trigger]).withMargin(margin).withFlex(1).withMaxWidth(65));
-    togglesbox.items.add(FlexItem(3, buttonrowheight).withFlex(0.1));
+    // (the transport buttons and Passthrough now live in the top bar; this row stays empty)
 
-    togglesbox.items.add(FlexItem(buttminw, buttonrowheight, *m_rewind_button).withMargin(1).withFlex(1).withMaxWidth(65));
-    togglesbox.items.add(FlexItem(0, buttonrowheight).withFlex(0.1).withMaxWidth(10));
-    togglesbox.items.add(FlexItem(buttminw, buttonrowheight, *m_parcomps[cpi_pause_enabled]).withMargin(margin).withFlex(1).withMaxWidth(65));
-    togglesbox.items.add(FlexItem(0, buttonrowheight).withFlex(0.1).withMaxWidth(10));
-    togglesbox.items.add(FlexItem(buttminw, buttonrowheight, *m_parcomps[cpi_looping_enabled]).withMargin(margin).withFlex(1).withMaxWidth(65));
-    togglesbox.items.add(FlexItem(0, buttonrowheight).withFlex(0.1).withMaxWidth(10));
-    togglesbox.items.add(FlexItem(buttminw, buttonrowheight, *m_parcomps[cpi_freeze]).withMargin(margin).withFlex(1).withMaxWidth(65));
-
-    togglesbox.items.add(FlexItem(3, buttonrowheight).withFlex(0.1));
-
-    //togglesbox.items.add(FlexItem(toggleminw, togglerowheight, *m_parcomps[cpi_bypass_stretch]).withMargin(margin).withFlex(1).withMaxWidth(150));
-    togglesbox.items.add(FlexItem(buttminw + 15, buttonrowheight, *m_parcomps[cpi_passthrough]).withMargin(margin).withFlex(1.5).withMaxWidth(85));
-    if (m_recordingButton) {
-        togglesbox.items.add(FlexItem(0, buttonrowheight).withFlex(0.1).withMaxWidth(10));
-        togglesbox.items.add(FlexItem(buttminw, buttonrowheight, *m_recordingButton).withMargin(1).withFlex(1).withMaxWidth(65));
+    int toggleh = 0;
+    if (! togglesbox.items.isEmpty()) {
+        togglesbox.performLayout(Rectangle<int>(0,0,w - 2*margin,400)); // test run to calculate actual used height
+        toggleh = togglesbox.items.getLast().currentBounds.getBottom() + togglesbox.items.getLast().margin.bottom;
     }
-
-    togglesbox.items.add(FlexItem(2, buttonrowheight));
-
-    togglesbox.performLayout(Rectangle<int>(0,0,w - 2*margin,400)); // test run to calculate actual used height
-    int toggleh = togglesbox.items.getLast().currentBounds.getBottom() + togglesbox.items.getLast().margin.bottom;
     DBG("toggle h: " << toggleh);
 
     FlexBox volbox;
     volbox.flexDirection = FlexBox::Direction::row;
     volbox.flexWrap = FlexBox::Wrap::wrap;
     volbox.alignContent = FlexBox::AlignContent::flexStart;
-    volbox.items.add(FlexItem(minitemw*0.75f, rowheight, *m_parcomps[cpi_main_volume]).withMargin(margin).withFlex(1));
-
-
-#if !JUCE_IOS
-    FlexBox inoutbox;
-    int inoutminw = 140;
-    int inoutmaxw = 200;
-
-    inoutbox.flexDirection = FlexBox::Direction::row;
-    inoutbox.items.add(FlexItem(inoutminw, rowheight, *m_parcomps[cpi_num_inchans]).withMargin(margin).withFlex(0.5).withMaxWidth(inoutmaxw));
-    inoutbox.items.add(FlexItem(inoutminw, rowheight, *m_parcomps[cpi_num_outchans]).withMargin(margin).withFlex(0.5).withMaxWidth(inoutmaxw));
-
-    volbox.items.add(FlexItem(2*inoutminw, rowheight, inoutbox).withMargin(margin).withFlex(1.5).withMaxWidth(2*inoutmaxw + 10));
-#endif
+    // volume row, with some breathing room above and below
+    const FlexItem::Margin volMargin { 7.0f, (float)margin, 7.0f, (float)margin };
+    volbox.items.add(FlexItem(minitemw*0.75f, rowheight, *m_parcomps[cpi_main_volume]).withMargin(volMargin).withFlex(1));
+    volbox.items.add(FlexItem(150, rowheight, *m_parcomps[cpi_normalize_source]).withMargin(volMargin));
+    volbox.items.add(FlexItem(205, rowheight, *m_parcomps[cpi_dry_wet]).withMargin(volMargin).withFlex(1));
+    // (Num ins / Num outs moved to Settings > Options > Processing channels)
 
     volbox.performLayout(Rectangle<int>(0,0,w - 2*margin,400)); // test run to calculate actual used height
     int volh = volbox.items.getLast().currentBounds.getBottom() + volbox.items.getLast().margin.bottom;
@@ -796,63 +1230,22 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     FlexBox groupsbox;
     groupsbox.flexDirection = FlexBox::Direction::column;
 
-    int scrollw = m_groupviewport->getScrollBarThickness() ;
+    // the rows only leave room for a scrollbar when they actually scroll, so all blocks share the same edges
+    int scrollw = 0; // the rows viewport shows no scrollbar (see constructor), so nothing to reserve
 
     int gheight = 0;
-    int groupmargin = 1;
+    int groupmargin = 2;
     int groupw = w - 2*groupmargin - scrollw;
-    // groups
-
-
-    minh = m_pargroups[HarmonicsGroup]->getMinimumHeight(groupw);
-    groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[HarmonicsGroup]).withMargin(groupmargin));
-    gheight += minh + 2*groupmargin;
-
-    minh = m_pargroups[TonalNoiseGroup]->getMinimumHeight(groupw);
-    groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[TonalNoiseGroup]).withMargin(groupmargin));
-    gheight += minh + 2*groupmargin;
-
-    FlexBox shiftbox;
-    FlexBox scompbox;
-
-    if (w >= 700) {
-        int halfgroupw = groupw/2 - 2*groupmargin;
-        shiftbox.flexDirection = FlexBox::Direction::row;
-        minh = m_pargroups[FrequencyShiftGroup]->getMinimumHeight(halfgroupw);
-        shiftbox.items.add(FlexItem(minw, minh, *m_pargroups[FrequencyShiftGroup]).withFlex(1));
-        shiftbox.items.add(FlexItem(groupmargin*2, minh));
-        shiftbox.items.add(FlexItem(minw, minh, *m_pargroups[PitchShiftGroup]).withFlex(1));
-        groupsbox.items.add(FlexItem(minw, minh, shiftbox).withMargin(groupmargin));
-        gheight += minh + 2*groupmargin;
-
-        scompbox.flexDirection = FlexBox::Direction::row;
-        minh = m_pargroups[FrequencySpreadGroup]->getMinimumHeight(halfgroupw);
-        scompbox.items.add(FlexItem(minw, minh, *m_pargroups[FrequencySpreadGroup]).withFlex(1));
-        scompbox.items.add(FlexItem(groupmargin*2, minh));
-        scompbox.items.add(FlexItem(minw, minh, *m_pargroups[CompressGroup]).withFlex(1));
-        groupsbox.items.add(FlexItem(minw, minh, scompbox).withMargin(groupmargin));
-        gheight += minh + 2*groupmargin;
-    } else {
-        minh = m_pargroups[FrequencyShiftGroup]->getMinimumHeight(groupw);
-        groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[FrequencyShiftGroup]).withMargin(groupmargin));
-        gheight += minh + 2*groupmargin;
-
-        minh = m_pargroups[PitchShiftGroup]->getMinimumHeight(groupw);
-        groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[PitchShiftGroup]).withMargin(groupmargin));
-        gheight += minh + 2*groupmargin;
-
-        minh = m_pargroups[FrequencySpreadGroup]->getMinimumHeight(groupw);
-        groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[FrequencySpreadGroup]).withMargin(groupmargin));
-        gheight += minh + 2*groupmargin;
-
-        minh = m_pargroups[CompressGroup]->getMinimumHeight(groupw);
-        groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[CompressGroup]).withMargin(groupmargin));
+    // spectral module groups, one row each, top to bottom in processing order
+    m_laidOutSpectralOrder = getSpectralOrderIds();
+    for (int gid : m_laidOutSpectralOrder) {
+        auto it = m_pargroups.find(gid);
+        if (it == m_pargroups.end())
+            continue;
+        minh = it->second->getMinimumHeight(groupw);
+        groupsbox.items.add(FlexItem(minw, minh, *it->second).withMargin(groupmargin));
         gheight += minh + 2*groupmargin;
     }
-
-    minh = m_pargroups[FilterGroup]->getMinimumHeight(groupw);
-    groupsbox.items.add(FlexItem(minw, minh, *m_pargroups[FilterGroup]).withMargin(groupmargin));
-    gheight += minh + 2*groupmargin;
 
     minh = m_binauralgroup->getMinimumHeight(groupw);
     groupsbox.items.add(FlexItem(minw, minh, *m_binauralgroup).withMargin(groupmargin));
@@ -877,13 +1270,14 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     int useh = gheight;
     int vpminh = jmin(useh, 140);
     int tabminh = getHeight() > 500 ? 200 : 160;
-    int orderminh = 38;
-    int ordermaxh = 44;
+#if JUCE_IOS
+    const int controlsTabDepth = 36; // tab bar height, only shown when the controls get their own tab
+#else
+    const int controlsTabDepth = 26;
+#endif
 
 #if JUCE_IOS
     tabminh = getHeight() > 500 ? 234 : 170;
-    orderminh = 44;
-    ordermaxh = 50;
 #endif
 
 
@@ -909,9 +1303,12 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     };
 
 
-    int totminh = vpminh + orderminh + tabminh + topboxh + toggleh + volh + stretchH + 18;
+    int totminh = vpminh + tabminh + topboxh + toggleh + volh + stretchH + 18;
 
-    int shortthresh = vpminh + orderminh + tabminh + topboxh + toggleh;
+    // height at which every control row is visible without scrolling, with a comfortable waveform area
+    m_fitHeight = gheight + 4 + jmax(tabminh, 220) + topboxh + toggleh + volh + stretchH + 8 * margin + 40; // incl. top padding and the space above the waveform
+
+    int shortthresh = vpminh + tabminh + topboxh + toggleh;
     int veryshortthresh = tabminh + topboxh + toggleh + 40;
 
     if (getHeight() < totminh) {
@@ -923,15 +1320,16 @@ void PaulstretchpluginAudioProcessorEditor::resized()
 
         groupsbox.items.insert(0, FlexItem(minw, stretchH, *m_stretchgroup).withMargin(groupmargin).withFlex(0));
         groupsbox.items.insert(0, FlexItem(minw, volh, volbox).withMargin(groupmargin).withFlex(0));
-        //groupsbox.items.insert(0, FlexItem(minw, toggleh, togglesbox).withMargin(groupmargin).withFlex(0));
+        //if (toggleh > 0) groupsbox.items.insert(0, FlexItem(minw, toggleh, togglesbox).withMargin(groupmargin).withFlex(0));
 
         useh += /*toggleh + */ volh + stretchH + 6*groupmargin;
 
         if (getHeight() < shortthresh) {
             // really not much space, put group scroll in a new tab
-            if (m_wavefilter_tab.getNumTabs() <= 3) {
-                m_wavefilter_tab.addTab("Controls", Colour(0xff333333), m_groupviewport.get(), false);
-                m_wavefilter_tab.setCurrentTabIndex(3);
+            if (m_wavefilter_tab.getNumTabs() <= 1) {
+                m_wavefilter_tab.addTab("Controls", Theme::panel, m_groupviewport.get(), false);
+                m_wavefilter_tab.setTabBarDepth(controlsTabDepth);
+                m_wavefilter_tab.setCurrentTabIndex(1);
             }
 
             if (getHeight() < veryshortthresh) {
@@ -939,7 +1337,7 @@ void PaulstretchpluginAudioProcessorEditor::resized()
                 reparentItemsIfNecessary(topbox, m_groupcontainer.get());
                 reparentItemsIfNecessary(togglesbox, m_groupcontainer.get());
 
-                groupsbox.items.insert(0, FlexItem(minw, toggleh, togglesbox).withMargin(groupmargin).withFlex(0));
+                if (toggleh > 0) groupsbox.items.insert(0, FlexItem(minw, toggleh, togglesbox).withMargin(groupmargin).withFlex(0));
                 groupsbox.items.insert(0, FlexItem(minw, topboxh, topbox).withMargin(groupmargin).withFlex(0));
 
                 useh += toggleh + topboxh + groupmargin*4;
@@ -949,28 +1347,21 @@ void PaulstretchpluginAudioProcessorEditor::resized()
                 reparentItemsIfNecessary(togglesbox, this);
 
                 mainbox.items.add(FlexItem(minw, topboxh, topbox).withMargin(margin).withFlex(0));
-                mainbox.items.add(FlexItem(minw, toggleh, togglesbox).withMargin(margin).withFlex(0));
+                if (toggleh > 0) mainbox.items.add(FlexItem(minw, toggleh, togglesbox).withMargin(margin).withFlex(0));
 
             }
 
-            reparentIfNecessary(&m_spec_order_ed, m_groupcontainer.get());
-
-            groupsbox.items.add(FlexItem(minw, orderminh, m_spec_order_ed).withMargin(2));
-
-
-            useh += orderminh + 4;
-
             m_shortMode = true;
         } else {
-            reparentIfNecessary(&m_spec_order_ed, this);
             reparentItemsIfNecessary(topbox, this);
             reparentItemsIfNecessary(togglesbox, this);
 
-            if (m_wavefilter_tab.getNumTabs() > 3) {
+            if (m_wavefilter_tab.getNumTabs() > 1) {
                 // bring it back
                 int currtab = m_wavefilter_tab.getCurrentTabIndex();
-                m_wavefilter_tab.removeTab(3);
-                if (currtab == 3) {
+                m_wavefilter_tab.removeTab(1);
+                m_wavefilter_tab.setTabBarDepth(0);
+                if (currtab == 1) {
                     m_wavefilter_tab.setCurrentTabIndex(0);
                 }
                 addAndMakeVisible(m_groupviewport.get());
@@ -978,7 +1369,7 @@ void PaulstretchpluginAudioProcessorEditor::resized()
             m_shortMode = false;
 
             mainbox.items.add(FlexItem(minw, topboxh, topbox).withMargin(margin).withFlex(0));
-            mainbox.items.add(FlexItem(minw, toggleh, togglesbox).withMargin(margin).withFlex(0));
+            if (toggleh > 0) mainbox.items.add(FlexItem(minw, toggleh, togglesbox).withMargin(margin).withFlex(0));
 
         }
 
@@ -986,11 +1377,12 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     } else {
         m_shortMode = false;
 
-        if (m_wavefilter_tab.getNumTabs() > 3) {
+        if (m_wavefilter_tab.getNumTabs() > 1) {
             // bring it back
             int currtab = m_wavefilter_tab.getCurrentTabIndex();
-            m_wavefilter_tab.removeTab(3);
-            if (currtab == 3) {
+            m_wavefilter_tab.removeTab(1);
+            m_wavefilter_tab.setTabBarDepth(0);
+            if (currtab == 1) {
                 m_wavefilter_tab.setCurrentTabIndex(0);
             }
             addAndMakeVisible(m_groupviewport.get());
@@ -998,16 +1390,17 @@ void PaulstretchpluginAudioProcessorEditor::resized()
 
         // may have to reparent them
         reparentIfNecessary(m_groupviewport.get(), this);
-        reparentIfNecessary(&m_spec_order_ed, this);
         reparentIfNecessary(m_stretchgroup.get(), this);
         reparentItemsIfNecessary(volbox, this);
         reparentItemsIfNecessary(topbox, this);
         reparentItemsIfNecessary(togglesbox, this);
 
-        mainbox.items.add(FlexItem(minw, topboxh, topbox).withMargin(margin).withFlex(0));
-        mainbox.items.add(FlexItem(minw, toggleh, togglesbox).withMargin(margin).withFlex(0));
+        // top bar and volume row share the rows' left/right edges (insets measured from the laid-out rows)
+        const FlexItem::Margin rowEdges { (float)margin, (float)m_rowsInsetRight, (float)margin, (float)m_rowsInsetLeft };
+        mainbox.items.add(FlexItem(minw, topboxh, topbox).withMargin(rowEdges).withFlex(0));
+        if (toggleh > 0) mainbox.items.add(FlexItem(minw, toggleh, togglesbox).withMargin(margin).withFlex(0));
 
-        mainbox.items.add(FlexItem(minw, volh, volbox).withMargin(margin).withFlex(0));
+        mainbox.items.add(FlexItem(minw, volh, volbox).withMargin(rowEdges).withFlex(0));
         mainbox.items.add(FlexItem(6, 3));
         mainbox.items.add(FlexItem(minw, stretchH, *m_stretchgroup).withMargin(margin).withFlex(0));
     }
@@ -1018,16 +1411,14 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     if (!m_shortMode) {
         mainbox.items.add(FlexItem(w, vpminh, *m_groupviewport).withMargin(0).withFlex(1).withMaxHeight(useh + 4));
 
-        mainbox.items.add(FlexItem(6, 2));
-
-        mainbox.items.add(FlexItem(w-4, orderminh, m_spec_order_ed).withMargin(2).withFlex(0.1).withMaxHeight(ordermaxh));
-        mainbox.items.add(FlexItem(6, 2));
+        mainbox.items.add(FlexItem(6, 12)); // space above the tabs, similar to the padding around the volume row
     }
 
 
-    mainbox.items.add(FlexItem(w, tabminh, m_wavefilter_tab).withMargin(0).withFlex(0.1));
+    // the waveform card lines up with the control rows (2px in from the left, and clear of the rows' scrollbar on the right)
+    mainbox.items.add(FlexItem(w, tabminh, m_wavefilter_tab).withMargin({ 0.0f, (float)(scrollw + groupmargin), 0.0f, (float)groupmargin }).withFlex(0.1));
 
-    mainbox.items.add(FlexItem(6, 4));
+    mainbox.items.add(FlexItem(6, 10)); // padding below the waveform
 
     mainbox.performLayout(bounds);
 
@@ -1043,6 +1434,36 @@ void PaulstretchpluginAudioProcessorEditor::resized()
         auto groupsbounds = Rectangle<int>(0, 0, totgroupw, useh);
         m_groupcontainer->setBounds(groupsbounds);
         groupsbox.performLayout(groupsbounds);
+
+        // the Stretch row and the waveform card sit outside the rows viewport: give them exactly the rows'
+        // left/right edges (taken from the laid-out rows, so they always match)
+        // a real laid-out row (the bottom Loop/Sound row) converted to editor coordinates
+        const auto rowBounds = getLocalArea(m_groupcontainer.get(), m_posgroup->getBounds());
+        const int rowsLeft = rowBounds.getX(), rowsRight = rowBounds.getRight();
+        if (m_stretchgroup->getParentComponent() == this)
+            m_stretchgroup->setBounds(m_stretchgroup->getBounds().withLeft(rowsLeft).withRight(rowsRight));
+        if (m_wavefilter_tab.getParentComponent() == this)
+            m_wavefilter_tab.setBounds(m_wavefilter_tab.getBounds().withLeft(rowsLeft).withRight(rowsRight));
+
+        // remember the rows' insets for the top bar and volume row; lay out once more if they changed
+        const int insetL = jmax(0, rowsLeft - bounds.getX()), insetR = jmax(0, bounds.getRight() - rowsRight);
+        if ((insetL != m_rowsInsetLeft || insetR != m_rowsInsetRight) && !m_inInsetRelayout)
+        {
+            m_rowsInsetLeft = insetL;
+            m_rowsInsetRight = insetR;
+            m_inInsetRelayout = true;
+            resized();
+            m_inInsetRelayout = false;
+            return;
+        }
+    }
+
+    // the "Open" button sits where the elapsed recording time is shown (same parent, in case the top bar got reparented)
+    if (auto* labelParent = m_fileRecordingLabel->getParentComponent()) {
+        if (m_openRecordingButton.getParentComponent() != labelParent)
+            labelParent->addChildComponent(m_openRecordingButton);
+        m_openRecordingButton.setBounds(m_fileRecordingLabel->getBounds().reduced(1, 4));
+        m_openRecordingButton.toFront(false);
     }
 
     int zscrollh = 18;
@@ -1053,27 +1474,16 @@ void PaulstretchpluginAudioProcessorEditor::resized()
     m_wavecomponent.setBounds(m_wave_container->getX(), 0, m_wave_container->getWidth(),
 		m_wave_container->getHeight()-zscrollh-1);
 
-    if (m_recordingButton) {
-        m_fileRecordingLabel->setBounds(m_recordingButton->getBounds().removeFromTop(14).translated(0, -9));
-    }
-
-
 	m_zs.setBounds(m_wave_container->getX(), m_wavecomponent.getBottom(), m_wave_container->getWidth(), zscrollh);
-	//m_wavecomponent.setBounds(1, m_spec_order_ed.getBottom()+1, getWidth()-2, remain_h/5*4);
 
-    if (m_filechooser && m_filechooser->isVisible()) {
-        auto importbounds = getLocalArea(nullptr, m_import_button.getScreenBounds());
-        m_filechooser->setBounds(0,  importbounds.getBottom(), getWidth()/2, getHeight() - 75);
-        m_filechooser->toFront(false);
-    }
+    // panels open just below the top bar (the bar stays visible and usable)
+    m_topBarBottom = (m_input_filename.getParentComponent() == this) ? m_input_filename.getBottom() + 6 : 0;
+    layoutPanels();
 
     if (m_shortMode) {
         m_groupcontainer->repaint();
     }
 
-    if (settingsCalloutBox && settingsCalloutBox->isVisible()) {
-        settingsCalloutBox->toFront(false);
-    }
         
 }
 
@@ -1081,6 +1491,12 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
 {
 	if (id == 1)
 	{
+        // give the editor keyboard focus once it is on screen, so Space works right after launch
+        if (!m_initialFocusDone && isShowing()) {
+            m_initialFocusDone = true;
+            grabKeyboardFocus();
+        }
+        updateFileNames();
         if (!tooltipWindow && getParentComponent()) {
             Component* dw = this;
             if (dw) {
@@ -1099,8 +1515,7 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
 			m_wavecomponent.setRecordingPosition(processor.getInputRecordingPositionPercent());
 		} else
 			m_wavecomponent.setRecordingPosition(-1.0);
-		m_wavecomponent.setAudioInfo(processor.getSampleRateChecked(), processor.getStretchSource()->getLastSeekPos(),
-			processor.getStretchSource()->getFFTSize());
+		updateWaveformAudioInfo();
 		String infotext; 
 		String waveinfotext;
 		if (processor.m_show_technical_info)
@@ -1116,11 +1531,9 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
 		}
 		else
 			m_wavecomponent.m_infotext = {};
-		infotext += m_last_err + " [FFT size " +
-			String(processor.getStretchSource()->getFFTSize())+"]";
-		double outlen = processor.getStretchSource()->getOutputDurationSecondsForRange(processor.getStretchSource()->getPlayRange(), 
-			processor.getStretchSource()->getFFTSize());
-		infotext += " [Output length " + secondsToString2(outlen)+"]";
+		// FFT size and output length are shown on the waveform; this line only carries status messages
+		if (m_last_err.isNotEmpty())
+			infotext = m_last_err;
 		if (processor.m_abnormal_output_samples > 0)
 			infotext += " " + String(processor.m_abnormal_output_samples) + " invalid sample values";
 		if (processor.isNonRealtime())
@@ -1128,16 +1541,22 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
 		if (processor.m_playposinfo.isPlaying)
 			infotext += " "+String(processor.m_playposinfo.timeInSeconds,1);
 		if (processor.m_offline_render_state >= 0 && processor.m_offline_render_state <= 100)
+		{
+			if (processor.m_render_batch_count > 0)
+				infotext += "Exporting " + String(processor.m_render_batch_index) + " of " + String(processor.m_render_batch_count) + "  ";
 			infotext += String(processor.m_offline_render_state)+"%";
+		}
 		if (processor.m_capture_save_state == 1)
 			infotext += "Saving captured audio...";
-		m_info_label.setText(infotext, dontSendNotification);
+		m_info_label.setText(infotext.trim(), dontSendNotification);
 
         for (auto & group : m_pargroups) {
             group.second->updateParameterComponents();
         }
 
-        m_stretchgroup->setToggleEnabled(!*processor.getBoolParameter(cpi_bypass_stretch));
+        const bool stretching = !processor.getBoolParameter(cpi_bypass_stretch)->get();
+        m_stretchgroup->setToggleEnabled(stretching);
+        m_parcomps[cpi_dry_wet]->setEnabled(stretching);
 
         m_binauralgroup->setToggleEnabled(*processor.getBoolParameter(cpi_binauralbeats));
         m_binauralgroup->updateParameterComponents();
@@ -1150,6 +1569,11 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
             m_recordingButton->setToggleState(processor.isRecordingToFile(), dontSendNotification);
         }
 
+	}
+	if (id == 5)
+	{
+		flushPrebufferOnSettingChanges(); // fast check, so setting changes are heard with minimal delay
+		return;
 	}
 	if (id == 2)
 	{
@@ -1164,7 +1588,10 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
 	{
 		processor.m_free_filter_envelope->updateMinMaxValues();
 		m_free_filter_component.repaint();
-		m_spec_order_ed.repaint();
+
+        // order may change from outside (presets, state restore, host)
+        if (getSpectralOrderIds() != m_laidOutSpectralOrder)
+            resized();
 
         if (*processor.getBoolParameter(cpi_bypass_stretch)) {
             m_stretchgroup->replaceParameterComponent(m_parcomps[cpi_stretchamount].get(), m_parcomps[cpi_dryplayrate].get());
@@ -1172,12 +1599,6 @@ void PaulstretchpluginAudioProcessorEditor::timerCallback(int id)
             m_stretchgroup->replaceParameterComponent(m_parcomps[cpi_dryplayrate].get(), m_parcomps[cpi_stretchamount].get());
         }
 
-        if (auto * toggle = dynamic_cast<Button*>(m_wavefilter_tab.getTabbedButtonBar().getTabButton(1)->getExtraComponent())) {
-            toggle->setToggleState(isSpectrumProcGroupEnabled(RatiosGroup), dontSendNotification);
-        }
-        if (auto * toggle = dynamic_cast<Button*>(m_wavefilter_tab.getTabbedButtonBar().getTabButton(2)->getExtraComponent())) {
-            toggle->setToggleState(isSpectrumProcGroupEnabled(FreeFilterGroup), dontSendNotification);
-        }
 
         updateAllSliders();
 
@@ -1231,11 +1652,25 @@ void PaulstretchpluginAudioProcessorEditor::urlOpened(const URL& url)
 
 bool PaulstretchpluginAudioProcessorEditor::keyPressed(const KeyPress & press)
 {
+	if (press == KeyPress::escapeKey && m_filechooser && m_filechooser->isVisible())
+	{
+		toggleFileBrowser();
+		return true;
+	}
+
 	std::function<bool(void)> action;
 	if (press == 'I')
 		action = [this]() { m_import_button.onClick(); ; return true; };
     else if (press == KeyPress::spaceKey)
-        action = [this]() { toggleBool(processor.getBoolParameter(cpi_pause_enabled)); ; return true; };
+        action = [this]() {
+            // starting with a selection present: play it from its beginning (the Play button resumes instead)
+            auto* paused = processor.getBoolParameter(cpi_pause_enabled);
+            const auto selection = processor.getTimeSelection();
+            if (paused->get() && (selection.getStart() > 1.0e-6 || selection.getEnd() < 1.0 - 1.0e-6))
+                processor.setPlayRangeAndSeek(selection, playStartFor(selection));
+            toggleBool(paused);
+            return true;
+        };
 	return action && action();
 }
 
@@ -1280,15 +1715,21 @@ void PaulstretchpluginAudioProcessorEditor::toggleFileBrowser()
     if (m_filechooser == nullptr)
 	{
 		m_filechooser = std::make_unique<MyFileBrowserComponent>(processor);
+		m_filechooser->onDismiss = [this] { toggleFileBrowser(); };
 		addChildComponent(m_filechooser.get());
 	}
-    auto bounds = getLocalArea(nullptr, m_import_button.getScreenBounds());
-	m_filechooser->setBounds(0,  bounds.getBottom(), getWidth()/2, getHeight() - 75);
-	m_filechooser->setVisible(!m_filechooser->isVisible());
-	if (m_filechooser->isVisible())
-		m_import_button.setButtonText("Hide browser");
-	else
-		m_import_button.setButtonText("Show browser");
+	const bool show = !m_filechooser->isVisible();
+	closePanels(m_filechooser.get()); // only one panel at a time
+	m_filechooser->setVisible(show);
+	if (show)
+	{
+		layoutPanels();
+		m_filechooser->updateLastInputShortcut();
+		m_filechooser->toFront(true);
+	}
+	else if (isShowing())
+		grabKeyboardFocus(); // back to the editor, so Space plays/pauses again
+	updatePanelButtons();
 #endif
 }
 
@@ -1344,6 +1785,8 @@ void PaulstretchpluginAudioProcessorEditor::toggleOutputRecording()
 
         //mFileRecordingLabel->setText("Total: " + SonoUtility::durationToString(processor.getElapsedRecordTime(), true), dontSendNotification);
         m_fileRecordingLabel->setText("", dontSendNotification);
+        m_openRecordingButton.setTooltip(TRANS("Open ") + filepath);
+        m_openRecordingButton.setVisible(m_lastRecordedFile.existsAsFile());
 
         //Timer::callAfterDelay(200, []() {
         //    AccessibilityHandler::postAnnouncement(TRANS("Recording finished"), AccessibilityHandler::AnnouncementPriority::high);
@@ -1404,14 +1847,15 @@ void PaulstretchpluginAudioProcessorEditor::toggleOutputRecording()
 
         m_fileRecordingLabel->setText("", dontSendNotification);
         m_recordingButton->setToggleState(true, dontSendNotification);
+        m_openRecordingButton.setVisible(false); // the elapsed time shows in this spot while recording
 
     }
 }
 
 ///============================
 
-WaveformComponent::WaveformComponent(AudioFormatManager* afm, AudioThumbnail* thumb, StretchAudioSource* sas)
-	: m_sas(sas)
+WaveformComponent::WaveformComponent(AudioThumbnail* thumb, PaulstretchpluginAudioProcessor& processor)
+	: m_processor(processor), m_sas(processor.getStretchSource())
 {
 	TimeSelectionChangedCallback = [](Range<double>, int) {};
 #ifdef JUCE_MODULE_AVAILABLE_juce_opengl
@@ -1420,7 +1864,7 @@ WaveformComponent::WaveformComponent(AudioFormatManager* afm, AudioThumbnail* th
 #endif
 	m_thumbnail = thumb;
 	m_thumbnail->addChangeListener(this);
-	setOpaque(true);
+	setOpaque(false); // drawn as a rounded card; the corners show the editor background
 }
 
 WaveformComponent::~WaveformComponent()
@@ -1441,143 +1885,589 @@ void WaveformComponent::changeListenerCallback(ChangeBroadcaster * /*cb*/)
 
 void WaveformComponent::updateCachedImage()
 {
-	Graphics tempg(m_waveimage);
-	tempg.fillAll(Colours::black);
-	tempg.setColour(Colours::darkgrey);
-	double thumblen = m_thumbnail->getTotalLength();
-	m_thumbnail->drawChannels(tempg, { 0,0,getWidth(),getHeight() - m_topmargin },
-		thumblen*m_view_range.getStart(), thumblen*m_view_range.getEnd(), 1.0f);
+	// waves only, on a transparent image: the background and selection highlight are painted underneath
+	m_waveimage.clear(m_waveimage.getBounds());
+	Graphics waveform(m_waveimage);
+	waveform.setColour(Theme::accentTrack);
+	const double duration = m_thumbnail->getTotalLength();
+	const double t0 = duration * m_view_range.getStart(), t1 = duration * m_view_range.getEnd();
+	// with "Normalize source" on, the drawing is scaled by the same gain so peaks reach (almost) the full height
+
+	const auto ov = m_processor.getWaveOverview();
+	if (ov != nullptr && !ov->mins.empty() && ov->lengthInSamples > 0)
+	{
+		// full-precision drawing from the float overview, one column per physical pixel
+		const int W = m_waveimage.getWidth(), H = m_waveimage.getHeight();
+		const int nch = (int)ov->mins.size();
+		const int64 numBins = (int64)ov->mins[0].size();
+		const double spb = ov->samplesPerBin;
+		const double samplesPerPixel = (t1 - t0) * ov->sampleRate / jmax(1, W);
+		const float laneH = (float)H / (float)nch;
+		for (int x = 0; x < W; ++x)
+		{
+			const double sA = t0 * ov->sampleRate + x * samplesPerPixel;
+			if (sA >= (double)ov->lengthInSamples)
+				break;
+			const int64 binA = jlimit<int64>(0, numBins - 1, (int64)std::floor(sA / spb));
+			const int64 binB = jlimit<int64>(binA, numBins - 1, (int64)std::ceil((sA + samplesPerPixel) / spb) - 1);
+			for (int ch = 0; ch < nch; ++ch)
+			{
+				float lo = ov->mins[(size_t)ch][(size_t)binA], hi = ov->maxs[(size_t)ch][(size_t)binA];
+				for (int64 b = binA + 1; b <= binB; ++b)
+				{
+					lo = jmin(lo, ov->mins[(size_t)ch][(size_t)b]);
+					hi = jmax(hi, ov->maxs[(size_t)ch][(size_t)b]);
+				}
+				const float half = laneH * 0.5f, centre = laneH * ch + half;
+				const float y1 = jlimit(laneH * ch, laneH * (ch + 1), centre - hi * m_wave_gain * half);
+				const float y2 = jlimit(laneH * ch, laneH * (ch + 1), centre - lo * m_wave_gain * half);
+				waveform.fillRect(juce::Rectangle<float>((float)x, y1, 1.0f, jmax(1.0f, y2 - y1)));
+			}
+		}
+	}
+	else
+	{
+		// overview not ready yet: JUCE's thumbnail (drawn in logical coordinates, scaled to the image)
+		waveform.addTransform(AffineTransform::scale(m_wave_scale));
+		m_thumbnail->drawChannels(waveform, m_waveimage.getBounds().toFloat().transformedBy(AffineTransform::scale(1.0f / m_wave_scale)).toNearestInt(),
+			t0, t1, m_wave_gain);
+	}
 	m_image_dirty = false;
 	++m_image_update_count;
 }
 
-void WaveformComponent::paint(Graphics & g)
+void WaveformComponent::paint(Graphics& g)
 {
 	jassert(GetFileCallback);
-	//Logger::writeToLog("Waveform component paint");
-	g.fillAll(Colours::black);
-	g.setColour(Colours::darkgrey);
-	g.fillRect(0, 0, getWidth(), m_topmargin);
-	if (m_thumbnail == nullptr || m_thumbnail->getTotalLength() < 0.01)
+	// rounded card, like the control rows: everything is clipped to it
 	{
-		g.setColour(Colours::aqua.darker());
-		g.drawText("No file loaded", 2, m_topmargin + 2, getWidth(), 20, Justification::topLeft);
+		Path card;
+		card.addRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
+		g.reduceClipRegion(card);
+	}
+	g.fillAll(waveformBackground());
+	m_zoomOutBounds = {};
+	m_clearButtons.clear();
+
+	auto plot = getLocalBounds().withTrimmedTop(m_topmargin);
+
+	g.setFont(13.0f);
+	g.setColour(Theme::mutedText);
+	const double duration = m_thumbnail != nullptr ? m_thumbnail->getTotalLength() : 0.0;
+	if (duration < 0.01 || plot.isEmpty())
+	{
+		g.drawText("No file loaded", plot, Justification::centred);
 		return;
 	}
-	g.setColour(Colours::lightslategrey);
-	double thumblen = m_thumbnail->getTotalLength();
-	double tick_interval = 1.0;
-	if (thumblen > 60.0)
-		tick_interval = 5.0;
-	for (double secs = 0.0; secs < thumblen; secs += tick_interval)
+
+	// the waveform shows the level you hear: normalize gain plus Main volume
+	const float waveGain = (float)Decibels::decibelsToGain(m_processor.getSourceNormalizeGainDb()
+		+ m_processor.getFloatParameter(cpi_main_volume)->get());
+	if (std::abs(waveGain - m_wave_gain) > 1.0e-4f)
 	{
-		float tickxcor = (float)jmap<double>(secs,
-			thumblen*m_view_range.getStart(), thumblen*m_view_range.getEnd(), 0.0f, (float)getWidth());
-		g.drawLine(tickxcor, 0.0, tickxcor, (float)m_topmargin, 1.0f);
+		m_wave_gain = waveGain; // volume/normalize changed or the source peak was measured: redraw at the new scale
+		m_image_dirty = true;
 	}
-	
-	
-	bool m_use_cached_image = true;
-	if (m_use_cached_image == true)
+	// the cached image is rendered at the display's pixel density (crisp on high-DPI screens)
+	const float scale = jmax(1.0f, Component::getApproximateScaleFactorForComponent(this));
+	const int imgW = roundToInt(plot.getWidth() * scale), imgH = roundToInt(plot.getHeight() * scale);
+	if (m_waveimage.getWidth() != imgW || m_waveimage.getHeight() != imgH)
 	{
-		if (m_image_dirty == true || m_waveimage.getWidth() != getWidth()
-			|| m_waveimage.getHeight() != getHeight() - m_topmargin)
+		m_wave_scale = scale;
+		m_waveimage = Image(Image::ARGB, imgW, imgH, true);
+		m_image_dirty = true;
+		++m_image_init_count;
+	}
+	const auto ov = m_processor.getWaveOverview();
+	if (ov.get() != m_drawn_overview)
+	{
+		m_drawn_overview = ov.get(); // the precise overview arrived (or a new file was loaded)
+		m_image_dirty = true;
+	}
+	if (m_image_dirty)
+		updateCachedImage();
+
+	const int selectionStart = normalizedToViewX<int>(m_time_sel_start);
+	const int selectionEnd = normalizedToViewX<int>(m_time_sel_end);
+	// the other regions: like the selection, but fainter
+	const auto regions = m_processor.getRegions();
+	g.setColour(Theme::panel.withAlpha(0.55f));
+	for (auto& r : regions)
+	{
+		const int x0 = normalizedToViewX<int>(r.getStart()), x1 = normalizedToViewX<int>(r.getEnd());
+		g.fillRect(plot.getIntersection({ x0, plot.getY(), jmax(1, x1 - x0), plot.getHeight() }));
+	}
+	// the selected range is lighter than the (darker) waveform background
+	if (selectionEnd > selectionStart && hasPartialSelection())
+	{
+		g.setColour(Theme::panel);
+		g.fillRect(plot.getIntersection({ selectionStart, plot.getY(), selectionEnd - selectionStart, plot.getHeight() }));
+	}
+	g.drawImage(m_waveimage, plot.toFloat());
+
+	// where the "x" that removes the selection goes: inside its top right corner; next to it when it is too narrow;
+	// and when there is no room on the right, back inside if it fits, else to the left
+	constexpr int clearSize = 22, numberWidth = 18, roomyWidth = 70;
+	struct Placed { juce::Range<int> visible; int clearX; bool clearInside; int numberX; };
+	const auto place = [&](int startX, int endX) -> std::optional<Placed>
+	{
+		const juce::Range<int> visible(jmax(plot.getX(), startX), jmax(plot.getX(), jmin(plot.getRight(), endX)));
+		if (endX <= plot.getX() || startX >= plot.getRight())
+			return std::nullopt; // scrolled out of view
+		const bool fitsRight = visible.getEnd() + 3 + clearSize <= plot.getRight();
+		const bool inside = visible.getLength() >= roomyWidth || (!fitsRight && visible.getLength() >= clearSize + 4);
+		const int x = inside ? visible.getEnd() - clearSize - 2
+			: fitsRight ? visible.getEnd() + 3
+			: jmax(plot.getX(), visible.getStart() - 3 - clearSize);
+		// the number mirrors the "x": inside the top left corner, else just outside on the left (beyond the "x" if
+		// that is there too), and where there is no room on the left, on the other side of the "x" or inside
+		const int leftOfAll = jmin(visible.getStart() - 1, x < visible.getStart() ? x : visible.getStart()) - numberWidth;
+		const int numberX = visible.getLength() >= roomyWidth ? visible.getStart() + 4
+			: leftOfAll >= plot.getX() ? leftOfAll
+			: !inside && x >= visible.getEnd() ? x + clearSize
+			: visible.getStart() + 2;
+		return Placed { visible, x, inside, numberX };
+	};
+	const auto drawGrip = [&](const Placed& p, bool hover, Colour colour)
+	{
+		// no fill, just three dots (brighter on hover); hidden where the "x" needs the room
+		if (p.visible.getLength() <= 24 || (p.clearInside && p.visible.getLength() < roomyWidth))
+			return;
+		g.setColour(colour.withAlpha(hover ? 1.0f : 0.6f));
+		const float cx = (p.visible.getStart() + p.visible.getEnd()) * 0.5f, cy = plot.getY() + selectionHandleHeight * 0.5f;
+		for (int k = -1; k <= 1; ++k)
+			g.fillEllipse(cx + k * 6.0f - 1.5f, cy - 1.5f, 3.0f, 3.0f);
+	};
+	const bool activeHover = m_is_at_selection_drag_area && m_hover_region < 0;
+	const auto activePlaced = hasPartialSelection() && selectionEnd > selectionStart
+		? place(selectionStart, selectionEnd) : std::optional<Placed>();
+
+	std::vector<std::pair<Placed, int>> placedRegions;
+	for (int i = 0; i < (int)regions.size(); ++i)
+	{
+		const int x0 = normalizedToViewX<int>(regions[(size_t)i].getStart()), x1 = normalizedToViewX<int>(regions[(size_t)i].getEnd());
+		if (const auto p = place(x0, x1))
 		{
-			if (m_waveimage.getWidth() != getWidth()
-				|| m_waveimage.getHeight() != getHeight() - m_topmargin)
+			placedRegions.push_back({ *p, i });
+			const bool hover = m_is_at_selection_drag_area && m_hover_region == i;
+			drawGrip(*p, hover, Theme::mutedText);
+			g.setColour(Theme::panel.brighter(hover ? 0.6f : 0.25f));
+			g.fillRect(x0, plot.getY(), 1, plot.getHeight());
+			g.fillRect(x1 - 1, plot.getY(), 1, plot.getHeight());
+		}
+	}
+
+	if (selectionEnd > selectionStart)
+	{
+		if (activePlaced)
+			drawGrip(*activePlaced, activeHover, Theme::accent);
+		// edges: a subtle shade just lighter than the selected area (brighter while the grab area is hovered)
+		// edge lines only for a partial selection (a whole-file selection needs no markers at the view edges)
+		if (hasPartialSelection())
+		{
+			g.setColour(Theme::panel.brighter(activeHover ? 0.9f : 0.45f));
+			g.fillRect(selectionStart, plot.getY(), 1, plot.getHeight());
+			g.fillRect(selectionEnd - 1, plot.getY(), 1, plot.getHeight());
+		}
+	}
+
+	if (m_infotext.isNotEmpty())
+	{
+		const auto paintCachedRange = [&](Range<double> range, Colour colour)
+		{
+			const int start = normalizedToViewX<int>(range.getStart());
+			const int end = normalizedToViewX<int>(range.getEnd());
+			if (end > start)
 			{
-				m_waveimage = Image(Image::ARGB, getWidth(), getHeight() - m_topmargin, true);
-				++m_image_init_count;
+				g.setColour(colour);
+				g.fillRect(plot.getIntersection({start, plot.getY(), end - start, plot.getHeight()}));
 			}
-			updateCachedImage();
-		}
-		g.drawImage(m_waveimage, 0, m_topmargin, getWidth(), getHeight() - m_topmargin, 0, 0, getWidth(), getHeight() - m_topmargin);
-
-	}
-	else
-	{
-		g.setColour(Colours::darkgrey);
-		m_thumbnail->drawChannels(g, { 0,m_topmargin,getWidth(),getHeight() - m_topmargin },
-			thumblen*m_view_range.getStart(), thumblen*m_view_range.getEnd(), 1.0f);
-	}
-	if (m_sr > 0.0 && m_fft_size > 0 && m_time_sel_start>=0.0)
-	{
-		tick_interval = 1.0 / m_sr * m_fft_size;
-		/*
-		for (double secs = m_time_sel_start*thumblen; secs < m_time_sel_end*thumblen; secs += tick_interval)
-		{
-			float tickxcor = (float)jmap<double>(fmod(secs, thumblen),
-				thumblen*m_view_range.getStart(), thumblen*m_view_range.getEnd(), 0.0f, (float)getWidth());
-			g.drawLine(tickxcor, (float)m_topmargin, tickxcor, (float)50, 2.0f);
-		}
-		*/
+		};
+		paintCachedRange(m_file_cached.first, Theme::accent.withAlpha(0.16f));
+		paintCachedRange(m_file_cached.second, Theme::text.withAlpha(0.10f));
+		g.setColour(Theme::text);
+		g.drawMultiLineText(m_infotext, 8, plot.getY() + 17, plot.getWidth() - 16);
 	}
 
-    Colour selcolor(0xffccaacc);
-
-	if (m_is_at_selection_drag_area)
-		g.setColour(selcolor.withAlpha(0.45f));
-	else
-		g.setColour(selcolor.withAlpha(0.4f));
-
-	double sel_len = m_time_sel_end - m_time_sel_start;
-	//if (sel_len > 0.0 && sel_len < 1.0)
+	if (m_playhead_position)
 	{
-		int xcorleft = normalizedToViewX<int>(m_time_sel_start); 
-		int xcorright = normalizedToViewX<int>(m_time_sel_end);
-		g.fillRect(xcorleft, m_topmargin, xcorright - xcorleft, getHeight() - m_topmargin);
-	}
-	if (m_file_cached.first.getLength() > 0.0 && m_infotext.isEmpty() == false)
-	{
-		g.setColour(Colours::red.withAlpha(0.2f));
-		int xcorleft = (int)jmap<double>(m_file_cached.first.getStart(), m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
-		int xcorright = (int)jmap<double>(m_file_cached.first.getEnd(), m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
-		g.fillRect(xcorleft, 0, xcorright - xcorleft, getHeight());
-		xcorleft = (int)jmap<double>(m_file_cached.second.getStart(), m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
-		xcorright = (int)jmap<double>(m_file_cached.second.getEnd(), m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
-		if (xcorright - xcorleft>0)
-		{
-			g.setColour(Colours::blue.withAlpha(0.2f));
-			g.fillRect(xcorleft, m_topmargin / 2, xcorright - xcorleft, getHeight());
-		}
-		g.setColour(Colours::white);
-		//g.drawText(toString(m_file_cached.first), 0, 30, 200, 30, Justification::centredLeft);
-		g.drawMultiLineText(m_infotext, 0, 30, getWidth(), Justification::topLeft);
-	}
-
-	g.setColour(Colours::white);
-	if (CursorPosCallback)
-	{
-        /*
-		double timediff = (Time::getMillisecondCounterHiRes() - m_last_source_pos_update_time)*(1.0/m_sas->getRate());
-		double curpos = ((double)m_last_source_pos / m_sas->getOutputSamplerate());
-		double prebufoffset = (double)m_sas->m_prebuffersize / m_sas->getOutputSamplerate();
-		curpos -= prebufoffset;
-		curpos = 1.0 / m_sas->getInfileLengthSeconds()*(curpos+(timediff / 1000.0));
-		//g.fillRect(normalizedToViewX<int>(curpos), m_topmargin, 1, getHeight() - m_topmargin);
-		//g.drawText(String(curpos), 1, 30, 200,30, Justification::left);
-         */
-        g.fillRect(normalizedToViewX<int>(CursorPosCallback()), m_topmargin, 1, getHeight() - m_topmargin);
+		g.setColour(playheadColour()); // amber playhead, matching the FFT window it sits in
+		g.fillRect(normalizedToViewX<float>(*m_playhead_position), (float)plot.getY(),
+			1.0f, (float)plot.getHeight());
 	}
 	if (m_rec_pos >= 0.0)
 	{
-		g.setColour(Colours::lightpink);
-		g.fillRect(normalizedToViewX<int>(m_rec_pos), m_topmargin, 1, getHeight() - m_topmargin);
+		g.setColour(Theme::recording);
+		g.fillRect(normalizedToViewX<int>(m_rec_pos), plot.getY(), 1, plot.getHeight());
 	}
-	g.setColour(Colours::aqua);
-	g.drawText(URL::removeEscapeChars(GetFileCallback().getFileName()), 2, m_topmargin + 2, getWidth(), 20, Justification::topLeft);
-	g.drawText(secondsToString2(thumblen), getWidth() - 200, m_topmargin + 2, 200, 20, Justification::topRight);
+
+	paintFFTWindow(g, plot, duration);
+	if (m_playhead_position)
+	{
+		// draw the playhead again on top of the FFT band so it stays crisp
+		g.setColour(playheadColour());
+		g.fillRect(normalizedToViewX<float>(*m_playhead_position), (float)plot.getY(), 1.0f, (float)plot.getHeight());
+	}
+	paintFrequencyOverlay(g, plot);
+
+	// durations: Source and Selection on the left, Output (what an export would produce) on the right
+	const Font labelFont(11.0f), valueFont(13.0f);
+	const int pillY = plot.getY() + 6; // same distance from the top as from the sides
+	auto drawPill = [&](int x, bool fromRight, const String& label, const String& value, Colour valueColour) -> int
+	{
+		const int labelw = labelFont.getStringWidth(label);
+		const int valuew = valueFont.getStringWidth(value);
+		const int w = labelw + valuew + 6 + 14;
+		const auto r = juce::Rectangle<int>(fromRight ? x - w : x, pillY, w, 18);
+		g.setColour(Theme::well.withAlpha(0.75f));
+		g.fillRoundedRectangle(r.toFloat(), 4.0f);
+		g.setFont(labelFont);
+		g.setColour(Theme::mutedText.withAlpha(0.8f));
+		g.drawText(label, r.withTrimmedLeft(7).withWidth(labelw), Justification::centredLeft);
+		g.setFont(valueFont);
+		g.setColour(valueColour);
+		g.drawText(value, r.withTrimmedLeft(7 + labelw + 6).withWidth(valuew + 1), Justification::centredLeft);
+		return fromRight ? r.getX() : r.getRight();
+	};
+
+	int leftx = plot.getX() + 6;
+	leftx = drawPill(leftx, false, "Source", secondsToString2(duration, false), Theme::text) + 4;
+
+	const bool hasSelection = m_time_sel_start >= 0.0 && m_time_sel_end > m_time_sel_start;
+	const double selLength = hasSelection ? (m_time_sel_end - m_time_sel_start) * duration : duration;
+	if (hasSelection && selLength < duration - 0.001)
+		leftx = drawPill(leftx, false, "Selection", secondsToString2(selLength, false), Theme::accent) + 4;
+
+	// clickable "Zoom out" while the view shows only part of the file
+	m_zoomOutBounds = {};
+	if (m_view_range.getStart() > 1.0e-6 || m_view_range.getEnd() < 1.0 - 1.0e-6)
+	{
+		const String text = "Zoom out";
+		const int w = valueFont.getStringWidth(text) + 16;
+		m_zoomOutBounds = juce::Rectangle<int>(leftx, pillY, w, 18);
+		g.setColour(Theme::raised.withAlpha(0.9f));
+		g.fillRoundedRectangle(m_zoomOutBounds.toFloat(), 4.0f);
+		g.setColour(Theme::border);
+		g.drawRoundedRectangle(m_zoomOutBounds.toFloat().reduced(0.5f), 4.0f, 1.0f);
+		g.setFont(valueFont);
+		g.setColour(Theme::text);
+		g.drawText(text, m_zoomOutBounds, Justification::centred);
+	}
+
+	const int leftLabelsEnd = m_zoomOutBounds.isEmpty() ? leftx : m_zoomOutBounds.getRight() + 4;
+	int rightLabelsStart = plot.getRight();
+	if (m_sas != nullptr && m_fft_size > 0)
+	{
+		// stretched length of the selection (or whole file), using the live FFT size so it updates while dragging
+		const Range<double> range = hasSelection ? Range<double>(m_time_sel_start, m_time_sel_end) : Range<double>(0.0, 1.0);
+		const double outlen = m_sas->getOutputDurationSecondsForRange(range, m_fft_size);
+		if (outlen > 0.0)
+			// teal when it is the stretched length of the selection (matches the Selection label), white for the whole file
+			rightLabelsStart = drawPill(plot.getRight() - 6, true, "Output", secondsToString2(outlen, false),
+				hasSelection && selLength < duration - 0.001 ? Theme::accent : Theme::text) - 4;
+	}
+
+	const auto drawClearButton = [&](const Placed& p, int region)
+	{
+		// level with the grip dots, or below the time labels where it would collide with them
+		const bool underLabels = p.clearX < leftLabelsEnd || p.clearX + clearSize > rightLabelsStart;
+		const juce::Rectangle<int> bounds(p.clearX, plot.getY() + (underLabels ? 28 : 2), clearSize, clearSize);
+		const bool hover = isMouseOver() && bounds.contains(getMouseXYRelative());
+		const auto circle = bounds.toFloat().reduced(3.0f);
+		g.setColour(Theme::raised.withAlpha(hover ? 1.0f : 0.85f));
+		g.fillEllipse(circle);
+		g.setColour(hover ? Theme::text : Theme::mutedText);
+		const auto cross = circle.reduced(5.0f);
+		g.drawLine({ cross.getTopLeft(), cross.getBottomRight() }, 1.5f);
+		g.drawLine({ cross.getBottomLeft(), cross.getTopRight() }, 1.5f);
+		m_clearButtons.push_back({ bounds, region });
+	};
+	for (auto& [p, index] : placedRegions)
+		drawClearButton(p, index);
+	if (activePlaced)
+		drawClearButton(*activePlaced, -1);
+	std::reverse(m_clearButtons.begin(), m_clearButtons.end()); // the topmost (active) one is hit first
+
+	// number the regions once there are several: the same numbers as the exported files
+	if (regions.size() + (activePlaced || hasPartialSelection() ? 1 : 0) > 1)
+	{
+		const auto all = m_processor.getAllRegions();
+		const auto drawNumber = [&](const Placed& p, Range<double> range, Colour colour)
+		{
+			const auto it = std::find_if(all.begin(), all.end(), [&](const Range<double>& r) {
+				return std::abs(r.getStart() - range.getStart()) < 1.0e-4 && std::abs(r.getEnd() - range.getEnd()) < 1.0e-4; });
+			if (it == all.end())
+				return;
+			// level with the "x" and the grip dots, or below the time labels where it would collide with them
+			const bool underLabels = p.numberX < leftLabelsEnd || p.numberX + numberWidth > rightLabelsStart;
+			g.setFont(Font(13.0f, Font::bold));
+			g.setColour(colour);
+			g.drawText(String((int)std::distance(all.begin(), it) + 1),
+				juce::Rectangle<int>(p.numberX, plot.getY() + (underLabels ? 28 : 2), numberWidth, clearSize), Justification::centred);
+		};
+		for (auto& [p, index] : placedRegions)
+			drawNumber(p, regions[(size_t)index], Theme::mutedText);
+		if (activePlaced)
+			drawNumber(*activePlaced, { m_time_sel_start, m_time_sel_end }, Theme::accent);
+	}
+}
+
+void WaveformComponent::updateFrequencyOverlayState()
+{
+	const std::array<float, 7> pars {
+		(float)m_processor.getIntParameter(cpi_numharmonics)->get(),
+		m_processor.getFloatParameter(cpi_harmonicsfreq)->get(),
+		m_processor.getFloatParameter(cpi_harmonicsbw)->get(),
+		m_processor.getFloatParameter(cpi_filter_low)->get(),
+		m_processor.getFloatParameter(cpi_filter_high)->get(),
+		m_processor.getFloatParameter(cpi_frequencyshift)->get(),
+		m_processor.getFloatParameter(cpi_pitchshift)->get() };
+
+	if (m_freq_pars_init)
+	{
+		FreqFocus focus = FreqFocus::None;
+		if (pars[0] != m_last_freq_pars[0] || pars[1] != m_last_freq_pars[1] || pars[2] != m_last_freq_pars[2])
+			focus = FreqFocus::Harmonics;
+		else if (pars[3] != m_last_freq_pars[3] || pars[4] != m_last_freq_pars[4])
+			focus = FreqFocus::Filter;
+		else if (pars[5] != m_last_freq_pars[5])
+			focus = FreqFocus::FreqShift;
+		else if (pars[6] != m_last_freq_pars[6])
+			focus = FreqFocus::PitchShift;
+		if (focus != FreqFocus::None)
+		{
+			m_freq_focus = focus;
+			m_freq_overlay_until = Time::getMillisecondCounterHiRes() + 1800.0;
+			repaint();
+		}
+	}
+	m_last_freq_pars = pars;
+	m_freq_pars_init = true;
+}
+
+void WaveformComponent::paintFrequencyOverlay(Graphics& g, juce::Rectangle<int> plot)
+{
+	const double now = Time::getMillisecondCounterHiRes();
+	if (m_freq_focus == FreqFocus::None || now >= m_freq_overlay_until || plot.getHeight() < 60)
+		return;
+	const float fade = (float)jlimit(0.0, 1.0, (m_freq_overlay_until - now) / 400.0); // fade out over the last 400 ms
+
+	// log frequency axis, 20 Hz at the bottom to 20 kHz at the top
+	const float fmin = 20.0f, fmax = 20000.0f;
+	const float top = (float)plot.getY() + 6.0f, bottom = (float)plot.getBottom() - 6.0f;
+	auto yForFreq = [&](float f) {
+		const float t = std::log(jlimit(fmin, fmax, f) / fmin) / std::log(fmax / fmin);
+		return bottom - t * (bottom - top);
+	};
+	auto hzText = [](float f) {
+		return f >= 1000.0f ? String(f / 1000.0f, f >= 10000.0f ? 0 : 1) + " kHz" : String(roundToInt(f)) + " Hz";
+	};
+
+	const int rulerW = 46;
+	const auto ruler = juce::Rectangle<float>((float)plot.getRight() - rulerW, (float)plot.getY(), (float)rulerW, (float)plot.getHeight());
+	const float left = (float)plot.getX(), right = ruler.getX();
+	const Colour accent = Theme::accent;
+	String caption;
+
+	Graphics::ScopedSaveState state(g);
+	g.reduceClipRegion(plot);
+
+	switch (m_freq_focus)
+	{
+		case FreqFocus::Harmonics:
+		{
+			const int n = m_processor.getIntParameter(cpi_numharmonics)->get();
+			const float f0 = jmax(10.0f, m_processor.getFloatParameter(cpi_harmonicsfreq)->get());
+			const float bwCents = m_processor.getFloatParameter(cpi_harmonicsbw)->get();
+			const float halfBw = std::pow(2.0f, bwCents / 2400.0f);
+			for (int k = 1; k <= n; ++k)
+			{
+				const float f = f0 * k;
+				if (f > fmax) break;
+				const float y0 = yForFreq(f * halfBw), y1 = yForFreq(f / halfBw);
+				const float h = jmax(1.0f, y1 - y0);
+				g.setColour(accent.withAlpha((k == 1 ? 0.35f : 0.18f) * fade));
+				g.fillRect(left, (y0 + y1) * 0.5f - h * 0.5f, right - left, h);
+				g.setColour(accent.withAlpha(0.9f * fade));
+				g.fillRect(right, (y0 + y1) * 0.5f - jmax(1.0f, h) * 0.5f, 10.0f, jmax(1.0f, h));
+			}
+			caption << "Harmonics  " << hzText(f0) << " x " << n << "  bw " << String(bwCents, 1) << " c";
+			break;
+		}
+		case FreqFocus::Filter:
+		{
+			const float lo = m_processor.getFloatParameter(cpi_filter_low)->get();
+			const float hi = m_processor.getFloatParameter(cpi_filter_high)->get();
+			const float ylo = yForFreq(lo), yhi = yForFreq(hi);
+			g.setColour(Theme::well.withAlpha(0.6f * fade));
+			g.fillRect(left, ylo, right - left, (float)plot.getBottom() - ylo);   // removed lows
+			g.fillRect(left, (float)plot.getY(), right - left, yhi - plot.getY()); // removed highs
+			g.setColour(accent.withAlpha(0.8f * fade));
+			g.fillRect(left, ylo - 0.5f, right - left + 10.0f, 1.0f);
+			g.fillRect(left, yhi - 0.5f, right - left + 10.0f, 1.0f);
+			caption << "Filter  " << hzText(lo) << " - " << hzText(hi);
+			break;
+		}
+		case FreqFocus::FreqShift:
+		case FreqFocus::PitchShift:
+		{
+			const bool pitch = m_freq_focus == FreqFocus::PitchShift;
+			const float amount = m_processor.getFloatParameter(pitch ? cpi_pitchshift : cpi_frequencyshift)->get();
+			// show how a few reference frequencies move
+			for (float f : { 100.0f, 400.0f, 1600.0f, 6400.0f })
+			{
+				const float shifted = pitch ? f * std::pow(2.0f, amount / 12.0f) : f + amount;
+				const float y0 = yForFreq(f);
+				g.setColour(Theme::text.withAlpha(0.12f * fade)); // original frequency
+				g.fillRect(left, y0 - 0.5f, right - left, 1.0f);
+				if (shifted <= 1.0f) continue; // shifted below 0 Hz: nothing left to draw
+				const float y1 = yForFreq(shifted);
+				g.setColour(Theme::text.withAlpha(0.35f * fade)); // where it moves to
+				g.fillRect(left, y1 - 0.5f, right - left, 1.0f);
+				g.drawArrow({ right + 5.0f, y0, right + 5.0f, y1 }, 1.5f, 6.0f, 6.0f);
+			}
+			caption << (pitch ? "Pitch shift  " : "Frequency shift  ")
+			        << (amount > 0 ? "+" : "") << (pitch ? String(amount, 1) + " st" : String(roundToInt(amount)) + " Hz");
+			break;
+		}
+		case FreqFocus::None: break;
+	}
+
+	// ruler on the right edge
+	g.setColour(Theme::well.withAlpha(0.65f * fade));
+	g.fillRect(ruler.withTrimmedLeft(14.0f));
+	g.setFont(10.0f);
+	for (float f : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+	{
+		const float y = yForFreq(f);
+		const bool major = f == 100.0f || f == 1000.0f || f == 10000.0f;
+		g.setColour(Theme::mutedText.withAlpha((major ? 0.9f : 0.5f) * fade));
+		g.fillRect(ruler.getX() + 14.0f, y - 0.5f, major ? 6.0f : 3.0f, 1.0f);
+		if (major)
+			g.drawText(f >= 1000.0f ? String(roundToInt(f / 1000.0f)) + "k" : String(roundToInt(f)),
+			           juce::Rectangle<float>(ruler.getX() + 21.0f, y - 7.0f, rulerW - 22.0f, 14.0f), Justification::centredLeft);
+	}
+
+	// caption at the bottom left
+	g.setFont(12.0f);
+	const int capw = g.getCurrentFont().getStringWidth(caption) + 12;
+	const auto capBounds = juce::Rectangle<int>(plot.getX() + 6, plot.getBottom() - 24, capw, 18);
+	g.setColour(Theme::well.withAlpha(0.8f * fade));
+	g.fillRoundedRectangle(capBounds.toFloat(), 4.0f);
+	g.setColour(accent.withAlpha(fade));
+	g.drawText(caption, capBounds, Justification::centred);
+}
+
+void WaveformComponent::paintFFTWindow(Graphics& g, juce::Rectangle<int> plot, double duration)
+{
+	if (m_fft_size <= 0 || m_sas == nullptr)
+		return;
+	const double insr = m_sas->getInfileSamplerate();
+	if (insr <= 0.0)
+		return;
+
+	const bool frozen = m_processor.getBoolParameter(cpi_freeze)->get();
+	const double now = Time::getMillisecondCounterHiRes();
+	const bool adjustingSmear = now < m_smear_adjust_until;
+	const bool adjusting = now < m_fft_adjust_until || adjustingSmear;
+	const bool playing = m_playhead_position.has_value();
+	if (!frozen && !adjusting && !playing)
+		return;
+	const float smear = jlimit(0.0f, 1.0f, 0.01f * m_processor.getFloatParameter(cpi_smear)->get());
+
+	// centre on the playhead, or on the start of the play range when stopped
+	double centre = playing ? *m_playhead_position : jmax(0.0, m_time_sel_start);
+	const double windowSeconds = m_fft_size / insr;
+	const double halfWidth = 0.5 * windowSeconds / duration;
+	// sub-pixel positions (not rounded to whole pixels), so the band moves smoothly with the playhead
+	float x0 = normalizedToViewX<float>(centre - halfWidth);
+	float x1 = normalizedToViewX<float>(centre + halfWidth);
+	if (x1 - x0 < 3.0f) { const float c = (x0 + x1) * 0.5f; x0 = c - 1.5f; x1 = c + 1.5f; }
+	const auto area = plot.toFloat().getIntersection({ x0, (float)plot.getY(), x1 - x0, (float)plot.getHeight() });
+
+	// FFT window and smear share one colour and strength: the window is a solid block, and the smear
+	// continues from its edges as a fade (after a 1 px gap), up to one window width each side at 100%.
+	// Constant strength, so nothing changes between dragging and after release.
+	const Colour colour = frozen ? Theme::freeze : Theme::fftWindow;
+	const float bandAlpha = frozen ? 0.24f : 0.20f;
+
+	if (smear > 0.005f)
+	{
+		const float gap = 0.0f; // the smear fade joins the window directly (a gap reads as dark border lines)
+		const float spread = smear * jmax(6.0f, x1 - x0);
+		const float top = (float)plot.getY(), h = (float)plot.getHeight();
+		const float lx = x0 - gap, rx = x1 + gap;
+		Graphics::ScopedSaveState state(g);
+		g.reduceClipRegion(plot);
+		ColourGradient left(colour.withAlpha(0.0f), lx - spread, 0.0f,
+		                    colour.withAlpha(bandAlpha), lx, 0.0f, false);
+		g.setGradientFill(left);
+		g.fillRect(juce::Rectangle<float>(lx - spread, top, spread, h));
+		ColourGradient right(colour.withAlpha(bandAlpha), rx, 0.0f,
+		                     colour.withAlpha(0.0f), rx + spread, 0.0f, false);
+		g.setGradientFill(right);
+		g.fillRect(juce::Rectangle<float>(rx, top, spread, h));
+	}
+
+	g.setColour(colour.withAlpha(bandAlpha + 0.08f)); // the window itself a touch stronger than where the smear starts
+	g.fillRect(area);
+
+	if (frozen || adjusting)
+	{
+		String label = frozen ? "Frozen  " : "";
+		label << "FFT " << m_fft_size << "  " << roundToInt(windowSeconds * 1000.0) << " ms";
+		label << "  Smear " << roundToInt(smear * 100.0f) << "%";
+		g.setFont(12.0f);
+		const int labelw = g.getCurrentFont().getStringWidth(label) + 10;
+		int lx = jlimit(plot.getX() + 2, jmax(plot.getX() + 2, plot.getRight() - labelw - 2), roundToInt((x0 + x1) * 0.5f) - labelw / 2);
+		const auto labelBounds = juce::Rectangle<int>(lx, plot.getBottom() - 22, labelw, 18);
+		g.setColour(Theme::well.withAlpha(0.8f));
+		g.fillRoundedRectangle(labelBounds.toFloat(), 4.0f);
+		g.setColour(adjustingSmear ? Theme::smear : colour);
+		g.drawText(label, labelBounds, Justification::centred);
+	}
 }
 
 void WaveformComponent::timerCallback()
 {
-	if (m_sas->getLastSourcePosition() != m_last_source_pos)
+	if (!isShowing())
 	{
-		m_last_source_pos = m_sas->getLastSourcePosition();
-		m_last_source_pos_update_time = Time::getMillisecondCounterHiRes();
+		m_playhead_position.reset();
+		return;
 	}
-	m_file_cached = m_sas->getFileCachedRangesNormalized();
-	repaint();
+
+	const double now = Time::getMillisecondCounterHiRes();
+	const auto previousPosition = m_playhead_position;
+	if (const auto target = m_processor.tryGetPlaybackPosition(now))
+	{
+		// The audio position arrives in bursts (block by block), which makes the playhead and FFT band jitter.
+		// Glide the displayed position toward it; jump straight there for seeks and loop wraps.
+		const double viewLen = jmax(1.0e-9, m_view_range.getLength());
+		if (!m_playhead_position || std::abs(*target - *m_playhead_position) > 0.03 * viewLen)
+			m_playhead_position = target;
+		else
+			m_playhead_position = *m_playhead_position + (*target - *m_playhead_position) * 0.35;
+	}
+
+	// Refresh the waveform and its other overlays at their existing cadence.
+	if (now >= m_next_waveform_refresh)
+	{
+		m_next_waveform_refresh = now + 100.0;
+		if (m_infotext.isNotEmpty())
+		{
+			const ScopedTryLock lock(*m_sas->getMutex());
+			if (lock.isLocked())
+				m_file_cached = m_sas->getFileCachedRangesNormalized();
+		}
+		repaint();
+		return;
+	}
+
+	if (m_playhead_position != previousPosition)
+	{
+		// the FFT window overlay travels with the playhead, so the whole view needs repainting
+		repaint();
+	}
 }
 
 void WaveformComponent::setFileCachedRange(std::pair<Range<double>, Range<double>> rng)
@@ -1588,7 +2478,7 @@ void WaveformComponent::setFileCachedRange(std::pair<Range<double>, Range<double
 void WaveformComponent::setTimerEnabled(bool b)
 {
 	if (b == true)
-		startTimer(100);
+		startTimerHz(60);
 	else
 		stopTimer();
 }
@@ -1601,8 +2491,99 @@ void WaveformComponent::setViewRange(Range<double> rng)
 }
 
 
+void WaveformComponent::seekToClick(double pos)
+{
+	if (SeekCallback)
+	{
+		SeekCallback(pos);
+		m_last_startpos = pos;
+	}
+}
+
+const WaveformComponent::ClearButton* WaveformComponent::clearButtonAt(juce::Point<int> pos) const
+{
+	for (auto& b : m_clearButtons)
+		if (b.bounds.contains(pos))
+			return &b;
+	return nullptr;
+}
+
+int WaveformComponent::regionAt(int x)
+{
+	const auto regions = m_processor.getRegions();
+	const int tolerance = 5; // the edges can be grabbed from just outside
+	for (int i = 0; i < (int)regions.size(); ++i)
+		if (x >= normalizedToViewX<int>(regions[(size_t)i].getStart()) - tolerance
+			&& x <= normalizedToViewX<int>(regions[(size_t)i].getEnd()) + tolerance)
+			return i;
+	return -1;
+}
+
+void WaveformComponent::activateRegion(int index)
+{
+	auto regions = m_processor.getRegions();
+	if (index < 0 || index >= (int)regions.size())
+		return;
+	const auto region = regions[(size_t)index];
+	regions.erase(regions.begin() + index);
+	if (hasPartialSelection())
+		regions.push_back({ m_time_sel_start, m_time_sel_end });
+	m_processor.setRegions(std::move(regions));
+	m_time_sel_start = region.getStart();
+	m_time_sel_end = region.getEnd();
+	TimeSelectionChangedCallback(region, 2);
+	repaint();
+}
+
+void WaveformComponent::stashActiveSelection()
+{
+	auto regions = m_processor.getRegions();
+	regions.push_back({ m_time_sel_start, m_time_sel_end });
+	m_processor.setRegions(std::move(regions));
+	m_processor.setDirty();
+}
+
 void WaveformComponent::mouseDown(const MouseEvent & e)
 {
+	m_pending_region = -1;
+	m_press_outside = false;
+	if (e.getNumberOfClicks() <= 1)
+		m_button_gesture = false; // a quick second click still belongs to the button that was clicked first
+	if (const auto* clear = clearButtonAt(e.getPosition()))
+	{
+		m_button_gesture = true;
+		m_zoomOutClicked = true;
+		m_didseek = true; // makes mouseDrag ignore this gesture
+		if (clear->region < 0)
+		{
+			// remove the active selection (the whole file is in play again, from the current position)
+			m_time_sel_start = 0.0;
+			m_time_sel_end = 1.0;
+			TimeSelectionChangedCallback({ 0.0, 1.0 }, 1);
+		}
+		else
+		{
+			auto regions = m_processor.getRegions();
+			if (clear->region < (int)regions.size())
+				regions.erase(regions.begin() + clear->region);
+			m_processor.setRegions(std::move(regions));
+			m_processor.setDirty();
+		}
+		m_clearButtons.clear(); // stale until the next paint
+		repaint();
+		return;
+	}
+	if (!m_zoomOutBounds.isEmpty() && m_zoomOutBounds.contains(e.getPosition()))
+	{
+		// "Zoom out" label: show the whole file
+		m_button_gesture = true;
+		m_zoomOutClicked = true;
+		m_didseek = true; // makes mouseDrag ignore this gesture
+		setViewRange({ 0.0, 1.0 });
+		if (ViewRangeChangedCallback)
+			ViewRangeChangedCallback({ 0.0, 1.0 });
+		return;
+	}
 	m_mousedown = true;
 	m_lock_timesel_set = true;
     m_timedrag_started = false;
@@ -1610,21 +2591,26 @@ void WaveformComponent::mouseDown(const MouseEvent & e)
 	double pos = viewXToNormalized(e.x);
 	if (e.mods.isCommandDown())
 	{
-		if (SeekCallback)
-		{
-			SeekCallback(pos);
-			m_last_startpos = pos;
-		}
+		seekToClick(pos);
 		m_didseek = true;
 	}
 	else
 	{
 		m_time_sel_drag_target = getTimeSelectionEdge(e.x, e.y);
 		m_drag_time_start = pos;
-		if (m_time_sel_drag_target == 0)
+		const bool inActive = hasPartialSelection() && pos >= m_time_sel_start && pos <= m_time_sel_end;
+		const bool onActive = inActive || (hasPartialSelection() && m_time_sel_drag_target != 0);
+		if (!onActive)
 		{
-			//m_time_sel_start = 0.0;
-			//m_time_sel_end = 1.0;
+			m_pending_region = regionAt(e.x);
+			if (m_pending_region >= 0)
+			{
+				const auto region = m_processor.getRegions()[(size_t)m_pending_region];
+				m_time_sel_drag_target = getEdgeAt(region, e.x, e.y);
+				m_is_at_selection_drag_area = m_time_sel_drag_target == 0 && e.y < m_topmargin + selectionHandleHeight;
+			}
+			else
+				m_press_outside = hasPartialSelection();
 		}
 	}
 
@@ -1633,20 +2619,34 @@ void WaveformComponent::mouseDown(const MouseEvent & e)
 
 void WaveformComponent::mouseUp(const MouseEvent & e)
 {
-    int seektopmargin = getHeight() / 2;
-
+	if (m_zoomOutClicked)
+	{
+		m_zoomOutClicked = false;
+		m_didseek = false;
+		return;
+	}
+	const int pressedRegion = m_pending_region;
+	m_pending_region = -1;
+	m_press_outside = false;
 	if (m_didchangetimeselection)
 	{
 		TimeSelectionChangedCallback(Range<double>(m_time_sel_start, m_time_sel_end), 1);
 		m_didchangetimeselection = false;
 	}
-    else if (e.y < seektopmargin) {
-        double pos = viewXToNormalized(e.x);
-        if (SeekCallback)
-        {
-            SeekCallback(pos);
-            m_last_startpos = pos;
-        }
+	else if (m_button_gesture)
+	{
+		// second click of a double-click on a button that is gone now
+	}
+	else if (pressedRegion >= 0 && !m_didseek)
+	{
+		// a click on another region makes it the active selection and plays it from there
+		activateRegion(pressedRegion);
+		seekToClick(jlimit(m_time_sel_start, m_time_sel_end, viewXToNormalized(e.x)));
+	}
+    // a plain click anywhere seeks, except on the selection's grab area or its edges (meant for dragging)
+    else if (!m_didseek && !m_is_at_selection_drag_area
+             && !(m_time_sel_drag_target != 0 && hasPartialSelection())) {
+        seekToClick(jlimit(0.0, 1.0, viewXToNormalized(e.x)));
     }
 
     m_is_dragging_selection = false;
@@ -1668,11 +2668,18 @@ void WaveformComponent::mouseDrag(const MouseEvent & e)
 
     if (!m_timedrag_started && abs(e.getDistanceFromDragStartX()) > dragthresh) {
         m_timedrag_started = true;
+        // dragging another region makes it active first; drawing outside keeps the current selection as a region
+        if (m_pending_region >= 0)
+            activateRegion(m_pending_region);
+        else if (m_press_outside)
+            stashActiveSelection();
+        m_pending_region = -1;
+        m_press_outside = false;
     }
 
     if (!m_timedrag_started) return;
 
-	if (m_time_sel_drag_target == 0 && e.y>=50 && m_is_dragging_selection==false)
+	if (m_time_sel_drag_target == 0 && !m_is_at_selection_drag_area && m_is_dragging_selection==false)
 	{
 		m_time_sel_start = m_drag_time_start;
 		m_time_sel_end = viewXToNormalized(e.x);
@@ -1720,23 +2727,55 @@ void WaveformComponent::mouseDrag(const MouseEvent & e)
 
 void WaveformComponent::mouseMove(const MouseEvent & e)
 {
+	if (clearButtonAt(e.getPosition()) != nullptr)
+	{
+		m_is_at_selection_drag_area = false;
+		setMouseCursor(MouseCursor::PointingHandCursor);
+		return;
+	}
+	if (!m_zoomOutBounds.isEmpty() && m_zoomOutBounds.contains(e.getPosition()))
+	{
+		setMouseCursor(MouseCursor::PointingHandCursor);
+		return;
+	}
 	m_time_sel_drag_target = getTimeSelectionEdge(e.x, e.y);
-	if (m_time_sel_drag_target == 0)
+	// the handle bar along the top of a partial selection moves the whole selection
+	const bool wasAtHandle = m_is_at_selection_drag_area;
+	const int previousHover = m_hover_region;
+	m_hover_region = -1;
+	const double pos = viewXToNormalized(e.x);
+	const bool inActive = hasPartialSelection() && pos >= m_time_sel_start && pos <= m_time_sel_end;
+	if (!inActive && !(hasPartialSelection() && m_time_sel_drag_target != 0))
+		m_hover_region = regionAt(e.x); // the active selection wins where they overlap
+	if (m_hover_region >= 0)
+	{
+		const auto region = m_processor.getRegions()[(size_t)m_hover_region];
+		m_time_sel_drag_target = getEdgeAt(region, e.x, e.y);
+	}
+	m_is_at_selection_drag_area = (inActive || m_hover_region >= 0) && m_time_sel_drag_target == 0
+		&& e.y < m_topmargin + selectionHandleHeight;
+	if (wasAtHandle != m_is_at_selection_drag_area || previousHover != m_hover_region)
+		repaint();
+	if (m_is_at_selection_drag_area)
+		setMouseCursor(MouseCursor::DraggingHandCursor);
+	else if (m_time_sel_drag_target == 0)
 		setMouseCursor(MouseCursor::NormalCursor);
-	if (m_time_sel_drag_target == 1)
+	else
 		setMouseCursor(MouseCursor::LeftRightResizeCursor);
-	if (m_time_sel_drag_target == 2)
-		setMouseCursor(MouseCursor::LeftRightResizeCursor);
-	Range<int> temp(normalizedToViewX<int>(m_time_sel_start), normalizedToViewX<int>(m_time_sel_end));
-	m_is_at_selection_drag_area = temp.contains(e.x) == true && e.y < 50;
 }
 
 void WaveformComponent::mouseDoubleClick(const MouseEvent & e)
 {
-	m_time_sel_start = 0.0;
-	m_time_sel_end = 1.0;
-	TimeSelectionChangedCallback({ 0.0,1.0 }, 0);
-	repaint();
+	if (m_button_gesture)
+		return; // on one of the waveform's own buttons
+	// on a selection (the first click already made it the active one): play it from its beginning, or from its end
+	// in reverse. Elsewhere: play from here; the clicks themselves already moved playback. Selections are left alone.
+	const double pos = viewXToNormalized(e.x);
+	const bool onSelection = hasPartialSelection()
+		&& (m_time_sel_drag_target != 0 || (pos >= m_time_sel_start && pos <= m_time_sel_end));
+	if (onSelection)
+		seekToClick(m_processor.getBoolParameter(cpi_reverse)->get() ? m_time_sel_end : m_time_sel_start);
+	*m_processor.getBoolParameter(cpi_pause_enabled) = false;
 }
 
 void WaveformComponent::mouseWheelMove(const MouseEvent & e, const MouseWheelDetails & wd)
@@ -1814,6 +2853,19 @@ void WaveformComponent::mouseMagnify (const MouseEvent& e, float scaleFactor)
 
 void WaveformComponent::setAudioInfo(double sr, double seekpos, int fftsize)
 {
+	if (m_fft_size != 0 && fftsize != m_fft_size)
+	{
+		m_fft_adjust_until = Time::getMillisecondCounterHiRes() + 1500.0;
+		repaint();
+	}
+	const float smear = m_processor.getFloatParameter(cpi_smear)->get();
+	if (m_last_smear >= 0.0f && smear != m_last_smear)
+	{
+		m_smear_adjust_until = Time::getMillisecondCounterHiRes() + 1500.0;
+		repaint();
+	}
+	m_last_smear = smear;
+	updateFrequencyOverlayState();
 	m_sr = sr;
 	m_fft_size = fftsize;
 	m_last_startpos = seekpos;
@@ -1839,12 +2891,17 @@ void WaveformComponent::setTimeSelection(Range<double> rng)
 
 int WaveformComponent::getTimeSelectionEdge(int x, int y)
 {
+	return getEdgeAt({ m_time_sel_start, jmax(m_time_sel_start, m_time_sel_end) }, x, y);
+}
+
+int WaveformComponent::getEdgeAt(Range<double> range, int x, int y)
+{
     int touchradius = 5;
 #if JUCE_IOS
     touchradius = 10;
 #endif
-	int xcorleft = (int)jmap<double>(m_time_sel_start, m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
-	int xcorright = (int)jmap<double>(m_time_sel_end, m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
+	int xcorleft = (int)jmap<double>(range.getStart(), m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
+	int xcorright = (int)jmap<double>(range.getEnd(), m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth());
 	if (juce::Rectangle<int>(xcorleft - touchradius, m_topmargin, 2*touchradius, getHeight() - m_topmargin).contains(x, y))
 		return 1;
 	if (juce::Rectangle<int>(xcorright - touchradius, m_topmargin, 2*touchradius, getHeight() - m_topmargin).contains(x, y))
@@ -1926,191 +2983,6 @@ void SpectralVisualizer::paint(Graphics & g)
 }
 
 
-SpectralChainEditor::SpectralChainEditor()
- : m_bgcolor(0xff0a0a0a), m_selbgcolor(0xff141f28), m_dragbgcolor(0xff1a1a1a)
-{
-    m_disabledImage = Drawable::createFromImageData(BinaryData::power_svg, BinaryData::power_svgSize);
-    m_enabledImage = Drawable::createFromImageData(BinaryData::power_sel_svg, BinaryData::power_sel_svgSize);
-}
-
-void SpectralChainEditor::paint(Graphics & g)
-{
-	//g.fillAll(Colours::black);
-    g.setColour(Colours::black);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
-
-	if (m_src == nullptr)
-		return;
-	
-    int xoff = 3;
-    int yoff = 3;
-	float box_w = (getWidth() - 2*xoff) / m_order.size();
-	int box_h = getHeight();
-
-    float box_margin = jmin( (box_w * 0.25f), 16.0f);
-    float arrowsize = jmin(10.0f, box_margin*0.5f);
-
-	for (int i = 0; i < m_order.size(); ++i)
-	{
-		//if (i!=m_cur_index)
-			drawBox(g, i, i*box_w + xoff, yoff, box_w - box_margin, box_h - 2*yoff);
-		if (i<m_order.size() - 1)
-			g.drawArrow(juce::Line<float>(i*box_w + (box_w - box_margin) + xoff + 1, box_h / 2, i*box_w + box_w + xoff, box_h / 2), 2.0f, arrowsize, arrowsize);
-	}
-	if (m_drag_x>=0 && m_drag_x<getWidth() && m_cur_index>=0)
-		drawBox(g, m_cur_index, m_drag_x - m_downoffset_x + 5, yoff, box_w - box_margin - box_margin/2, box_h - 2*yoff);
-}
-
-void SpectralChainEditor::setSource(StretchAudioSource * src)
-{
-	m_src = src;
-	m_order = m_src->getSpectrumProcessOrder();
-	repaint();
-}
-
-void SpectralChainEditor::mouseDown(const MouseEvent & ev)
-{
-	m_did_drag = false;
-    int xoff = 3;
-    int yoff = 3;
-    float box_w = (getWidth() - 2*xoff) / (float)m_order.size();
-	int box_h = getHeight();
-	m_cur_index = (int) ((ev.x - xoff) / box_w);
-	if (m_cur_index >= 0)
-	{
-        bool done = false;
-        juce::Rectangle<float> r(box_w*m_cur_index + 3, 3, 15, 15);
-		if (r.contains(ev.x - xoff, ev.y - yoff))
-		{
-			toggleBool(m_order[m_cur_index].m_enabled);
-			repaint();
-            done = true;
-		}
-
-        if (ModuleSelectedCallback)
-            ModuleSelectedCallback(m_order[m_cur_index].m_index);
-
-        if (done) return;
-    }
-    m_drag_x = ev.x;
-    m_downoffset_x = ev.x - xoff - box_w*m_cur_index;
-	repaint();
-}
-
-void SpectralChainEditor::mouseDrag(const MouseEvent & ev)
-{
-    int xoff = 3;
-    int yoff = 3;
-    float box_w = (getWidth() - 2*xoff) / (float)m_order.size();
-    juce::Rectangle<float> r(box_w*m_cur_index + 3, 3, 15, 15);
-    if (r.contains(ev.x - xoff, ev.y - yoff))
-        return;
-    if (m_cur_index >= 0 && m_cur_index < m_order.size())
-	{
-		
-		int box_h = getHeight();
-		int new_index = (ev.x - xoff) / box_w;
-		if (new_index >= 0 && new_index < m_order.size() && new_index != m_cur_index)
-		{
-			swapSpectrumProcesses(m_order[m_cur_index], m_order[new_index]);
-			
-			m_cur_index = new_index;
-			m_did_drag = true;
-			m_src->setSpectrumProcessOrder(m_order);
-			if (ModuleOrderOrEnabledChangedCallback)
-				ModuleOrderOrEnabledChangedCallback();
-		}
-		int diff = m_drag_x - ev.x;
-		m_drag_x -= diff;
-		repaint();
-	}
-}
-
-void SpectralChainEditor::mouseUp(const MouseEvent & ev)
-{
-	m_drag_x = -1;
-	//m_cur_index = -1;
-	repaint();
-}
-
-void SpectralChainEditor::setModuleSelected(int id)
-{
-	if (id != m_cur_index)
-	{
-		m_cur_index = id;
-		repaint();
-	}
-}
-
-void SpectralChainEditor::moveModule(int old_id, int new_id)
-{
-	if (old_id == m_cur_index)
-		return;
-	std::swap(m_order[old_id], m_order[new_id]);
-	m_cur_index = new_id;
-	m_src->setSpectrumProcessOrder(m_order);
-	repaint();
-	if (ModuleOrderOrEnabledChangedCallback)
-		ModuleOrderOrEnabledChangedCallback();
-}
-
-void SpectralChainEditor::drawBox(Graphics & g, int index, int x, int y, int w, int h)
-{
-	jassert(m_order[index].m_enabled != nullptr);
-	String txt;
-    bool enabled = ((bool)*m_order[index].m_enabled);
-
-	if (m_order[index].m_index == 0)
-		txt = "Harmonics";
-	if (m_order[index].m_index == 1)
-		txt = "Tonal vs Noise";
-	if (m_order[index].m_index == 2)
-		txt = "Frequency shift";
-	if (m_order[index].m_index == 3)
-		txt = "Pitch shift";
-	if (m_order[index].m_index == 4)
-		txt = "Ratios";
-	if (m_order[index].m_index == 5)
-		txt = "Spread";
-	if (m_order[index].m_index == 6)
-		txt = "Filter";
-	if (m_order[index].m_index == 8)
-		txt = "Compressor";
-    if (m_order[index].m_index == 7)
-        txt = "Free filter";
-
-    Colour bgcolor = enabled ? m_selbgcolor : m_bgcolor;
-
-    if (index == m_cur_index)
-	{
-        bgcolor = bgcolor.brighter(0.1f);
-	}
-
-    g.setColour(bgcolor);
-    g.fillRoundedRectangle(x, y, w, h, 4.0f);
-
-
-    // outline
-	g.setColour(Colour(0xccaaaaaa));
-    g.drawRoundedRectangle(x, y, w, h, 4.0f, 1.0f);
-
-    g.setColour(Colour(0xffaaaaaa));
-    if (w > 10) {
-        g.drawFittedText(txt, x + 2,y,w-4,h-4, Justification::centredBottom, 3);
-    }
-
-    auto enableRect = Rectangle<float>(x + 2, y + 2, 16, 16);
-
-    if (enabled) {
-        m_enabledImage->drawWithin(g, enableRect, RectanglePlacement::centred, 1.0f);
-    } else {
-        m_disabledImage->drawWithin(g, enableRect, RectanglePlacement::centred, 0.7f);
-    }
-
-    // for arrow color
-	g.setColour(Colours::white.withAlpha(0.8f));
-}
-
 ParameterComponent::ParameterComponent(AudioProcessorParameter * par, bool notifyOnlyOnRelease, bool useDrawableToggle)
 : m_par(par)
 {
@@ -2119,6 +2991,28 @@ ParameterComponent::ParameterComponent(AudioProcessorParameter * par, bool notif
 	m_label.setText(par->getName(50), dontSendNotification);
     m_label.setJustificationType(Justification::centredRight);
     m_label.setFont(16.0f);
+    m_label.setMinimumHorizontalScale(1.0f); // never squash text horizontally (it looked like a different font)
+    {
+        // shorter names for long parameters; the row they sit in already says which module they belong to
+        static const std::map<String, String> shortNames {
+            { "Binaural Beats Power", "Binaural power" }, { "Binaural Beats Freq", "Binaural freq" },
+            { "BinauralBeats Freq", "Binaural freq" },
+            { "Harmonics base freq", "Base freq" }, { "Harmonics bandwidth", "Bandwidth" },
+            { "Tonal vs Noise BW", "Tonal vs noise" }, { "Tonal vs Noise preserve", "Preserve" },
+            { "Gaussian harmonics", "Gaussian" }, { "Frequency spread", "Spread" },
+            { "Loop xfade length", "Loop xfade" }, { "Tame resonances", "Tame" },
+            { "Free filter shift X", "Shift X" }, { "Free filter shift Y", "Shift Y" },
+            { "Free filter scale Y", "Scale Y" }, { "Free filter tilt Y", "Tilt Y" },
+        };
+        if (auto it = shortNames.find(par->getName(50)); it != shortNames.end())
+        {
+            m_label.setText(it->second, dontSendNotification);
+            m_label.setTooltip(par->getName(50) + " - double-click to reset to default");
+        }
+    }
+    m_label.addMouseListener(this, false); // double-click on the label resets the parameter
+    if (m_label.getTooltip().isEmpty()) // shortened names already have a tooltip with the full name
+        m_label.setTooltip("Double-click to reset to default");
 
 	AudioParameterFloat* floatpar = dynamic_cast<AudioParameterFloat*>(par);
 	if (floatpar)
@@ -2182,6 +3076,12 @@ ParameterComponent::ParameterComponent(AudioProcessorParameter * par, bool notif
             addAndMakeVisible(m_togglebut.get());
         }
 	}
+	// buttons and dropdowns don't keep keyboard focus after a click, so Space still reaches the editor (play/pause)
+	for (Component* c : std::initializer_list<Component*>{ m_togglebut.get(), m_drawtogglebut.get(), m_combobox.get() })
+		if (c != nullptr) {
+			c->setWantsKeyboardFocus(false);
+			c->setMouseClickGrabsKeyboardFocus(false);
+		}
 }
 
 void ParameterComponent::resized()
@@ -2198,16 +3098,17 @@ void ParameterComponent::resized()
 
 		//int labw = 200;
         int labw = 120;
-        if (getWidth() < smallWidthThresh) {
+        if (m_fixedLabelWidth > 0) {
+            // set by the group so value boxes line up across rows; never take more than half the control
+            labw = jmin(m_fixedLabelWidth, getWidth() / 2);
+        }
+        else if (getWidth() < smallWidthThresh) {
             labw = 60;
-            m_label.setFont(12.0f);
         }
         else if (getWidth() < medWidthThresh) {
             labw = 100;
-            m_label.setFont(14.0f);
-        } else {
-            m_label.setFont(16.0f);
         }
+        m_label.setFont(Font(labw < 80 ? 12.0f : labw < 110 ? 14.0f : 16.0f, m_labelBold ? Font::bold : Font::plain));
 		m_label.setBounds(0, 0, labw, h);
 		m_slider->setBounds(m_label.getRight() + 1, 0, getWidth() - 2 - m_label.getWidth(), h);
 
@@ -2312,6 +3213,34 @@ void ParameterComponent::updateComponent()
     }
 }
 
+void ParameterComponent::setAccentColour(Colour c)
+{
+	m_labeldefcolor = c;
+	m_label.setColour(Label::textColourId, c);
+	if (m_slider)
+	{
+		m_slider->setColour(Slider::thumbColourId, c);
+		m_slider->setColour(Slider::trackColourId, c.darker(0.55f));
+	}
+}
+
+void ParameterComponent::resetToDefault()
+{
+	if (m_par == nullptr)
+		return;
+	m_par->beginChangeGesture();
+	m_par->setValueNotifyingHost(m_par->getDefaultValue());
+	m_par->endChangeGesture();
+	updateComponent();
+}
+
+void ParameterComponent::mouseDoubleClick(const MouseEvent& e)
+{
+	// the label, or the control's own background next to it (e.g. the gap between label and slider)
+	if (e.eventComponent == &m_label || e.eventComponent == this)
+		resetToDefault();
+}
+
 void ParameterComponent::setHighLighted(bool b)
 {
 	if (b == false)
@@ -2324,9 +3253,9 @@ void ParameterComponent::setHighLighted(bool b)
 	}
 	else
 	{
-		m_label.setColour(Label::textColourId, Colours::yellow);
+		m_label.setColour(Label::textColourId, Theme::accent);
 		if (m_togglebut)
-			m_togglebut->setColour(ToggleButton::textColourId, Colours::yellow);
+			m_togglebut->setColour(ToggleButton::textColourId, Theme::accent);
         //else if (m_drawtogglebut)
         //    m_drawtogglebut->setColour(ToggleButton::textColourId, Colours::yellow);
 	}
@@ -2350,40 +3279,46 @@ double MySlider::valueToProportionOfLength(double x)
 	return Slider::valueToProportionOfLength(x);
 }
 
-PerfMeterComponent::PerfMeterComponent(PaulstretchpluginAudioProcessor * p) 
-	: m_proc(p) 
+PerfMeterComponent::PerfMeterComponent(PaulstretchpluginAudioProcessor* p)
+	: m_proc(p)
 {
-    m_gradient.isRadial = false;
-    m_gradient.addColour(0.0, Colours::red);
-    m_gradient.addColour(0.25, Colours::yellow);
-    m_gradient.addColour(1.0, Colours::green);
+	setMouseCursor(MouseCursor::PointingHandCursor);
+	setTooltip("Prebuffer amount - click to change");
 	startTimer(30);
 }
 
-void PerfMeterComponent::paint(Graphics & g)
+void PerfMeterComponent::paint(Graphics& g)
 {
-    m_gradient.point1 = {0.0f,0.0f};
-    m_gradient.point2 = {(float)getWidth(),0.0f};
-    g.fillAll(Colours::grey);
-	double amt = m_proc->getPreBufferingPercent();
+    const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(Theme::well);
+    g.fillRoundedRectangle(bounds, 5.0f);
 
-    if (enabled) {
-        g.setColour(Colours::green.withAlpha(0.8f));
-    } else {
-        g.setColour(Colours::darkgrey.withAlpha(0.8f));
+    const auto fill = bounds.withWidth(bounds.getWidth() * (float)jlimit(0.0, 1.0, m_proc->getPreBufferingPercent()));
+    g.setColour(enabled ? Theme::accentPanel : Theme::raised);
+    g.fillRoundedRectangle(fill, 5.0f);
+    // same hover/press overlay as the buttons, to show it's clickable
+    if (isMouseOver(true)) {
+        g.setColour(Colour::fromFloatRGBA(0.8f, 0.8f, 0.8f, isMouseButtonDown() ? 0.3f : 0.08f));
+        g.fillRoundedRectangle(bounds, 5.0f);
     }
+    g.setColour(Theme::border);
+    g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
 
-	int w = amt * getWidth();
-    //g.setGradientFill(m_gradient);
-    g.fillRect(0, 0, w, getHeight());
-	g.setColour(Colours::white.withAlpha(0.4f));
-	g.drawRect(0, 0, getWidth(), getHeight());
-    g.setColour(Colours::white);
-	g.setFont(10.0f);
-	if (m_proc->getPreBufferAmount()>0)
-		g.drawText("PREBUFFER", 0, 0, getWidth(), getHeight(), Justification::centred);
-	else
-		g.drawText("NO PREBUFFER", 0, 0, getWidth(), getHeight(), Justification::centred);
+    g.setColour(enabled ? Theme::text : Theme::text.withAlpha(0.7f));
+    g.setFont(12.0f);
+    // show the selected amount (same names as the menu)
+    String amount;
+    switch (m_proc->getPreBufferAmount())
+    {
+        case 1: amount = "Small"; break;
+        case 2: amount = "Medium"; break;
+        case 3: amount = "Large"; break;
+        case 4: amount = "Very large"; break;
+        case 5: amount = "Huge"; break;
+        default: break;
+    }
+    g.drawText(amount.isNotEmpty() ? "Prebuffer " + String(CharPointer_UTF8("\xc2\xb7")) + " " + amount : String("No prebuffer"),
+               getLocalBounds(), Justification::centred);
 }
 
 void PerfMeterComponent::mouseDown(const MouseEvent & ev)
@@ -2391,7 +3326,7 @@ void PerfMeterComponent::mouseDown(const MouseEvent & ev)
 	PopupMenu bufferingmenu;
 	int curbufamount = m_proc->getPreBufferAmount();
 	bufferingmenu.addItem(100, "None (risky)", true, curbufamount == -1);
-	bufferingmenu.addItem(101, "Small", true, curbufamount == 1);
+	bufferingmenu.addItem(101, "Small (lower latency)", true, curbufamount == 1);
 	bufferingmenu.addItem(102, "Medium", true, curbufamount == 2);
 	bufferingmenu.addItem(103, "Large", true, curbufamount == 3);
 	bufferingmenu.addItem(104, "Very large", true, curbufamount == 4);
@@ -2527,10 +3462,10 @@ void zoom_scrollbar::paint(Graphics &g)
     radius *= 2;
 #endif
 
-    Colour basecolor = Colours::darkgrey;
+    Colour basecolor = Theme::well;
     g.setColour(basecolor);
 
-    Colour barcolor = Colours::grey;
+    Colour barcolor = Theme::border;
 
 	g.fillRect(0, 0, getWidth(), getHeight());
 	int x0 = (int)(getWidth()*m_therange.getStart());
@@ -2545,7 +3480,7 @@ void zoom_scrollbar::paint(Graphics &g)
 
     // edge handles
 
-    Colour handlecol = barcolor.brighter();
+    Colour handlecol = Theme::mutedText;
     if (m_hot_area == ha_left_edge)
         g.setColour(handlecol.brighter());
     else g.setColour(handlecol);
@@ -2697,9 +3632,9 @@ void RatioMixerEditor::setSlidersSnap(bool flag)
 
 void RatioMixerEditor::paint(Graphics & g)
 {
-	g.fillAll(Colour(0xff222222));
+	g.fillAll(Theme::panel);
     /*
-    g.setColour(Colours::white);
+    g.setColour(Theme::text);
 	auto nsliders = m_ratio_sliders.size();
 	int slidw = getWidth() / nsliders;
 	for (int i = 0; i < 8; ++i)
@@ -2805,7 +3740,7 @@ void FreeFilterComponent::resized()
 
 void FreeFilterComponent::paint(Graphics & g)
 {
-    g.setColour(Colour(0xff222222));
+    g.setColour(Theme::panel);
 
 	g.fillRect(0, 0, getWidth(), getHeight());
 }
@@ -2826,10 +3761,11 @@ void FreeFilterComponent::setSlidersSnap(bool flag)
 
 
 ParameterGroupComponent::ParameterGroupComponent(const String & name_, int groupid, PaulstretchpluginAudioProcessor* proc, bool showtoggle)
-:name(name_), groupId(groupid), m_proc(proc), m_bgcolor(0xff1a1a1a), m_selbgcolor(0xff141f28)
+:name(name_), groupId(groupid), m_proc(proc), m_bgcolor(Theme::panel), m_selbgcolor(Theme::accentPanel)
 {
     if (name_.isNotEmpty()) {
         m_namelabel = std::make_unique<Label>("name", name);
+        m_namelabel->setInterceptsMouseClicks(false, false); // let clicks/drags reach the group
         addAndMakeVisible(m_namelabel.get());
     }
 
@@ -2838,8 +3774,8 @@ ParameterGroupComponent::ParameterGroupComponent(const String & name_, int group
         //m_enableButton = std::make_unique<ToggleButton>();
         //m_enableButton->setColour(DrawableButton::backgroundOnColourId, Colours::blue);
         m_enableButton = std::make_unique<DrawableButton>("reven", DrawableButton::ButtonStyle::ImageFitted);
-        std::unique_ptr<Drawable> powerimg(Drawable::createFromImageData(BinaryData::power_svg, BinaryData::power_svgSize));
-        std::unique_ptr<Drawable> powerselimg(Drawable::createFromImageData(BinaryData::power_sel_svg, BinaryData::power_sel_svgSize));
+        auto powerimg = makePowerIcon(false);
+        auto powerselimg = makePowerIcon(true);
         m_enableButton->setImages(powerimg.get(), nullptr, nullptr, nullptr, powerselimg.get());
         m_enableButton->setClickingTogglesState(true);
         m_enableButton->setColour(TextButton::buttonColourId, Colours::transparentBlack);
@@ -2913,6 +3849,7 @@ int ParameterGroupComponent::doLayout(Rectangle<int> bounds)
     int enablemaxh = 34;
     int minitemw = 260;
     int choiceminitemw = 110;
+    int togglew = 200;
     int minitemh = 26;
     int margin = 1;
     int outsidemargin = 4;
@@ -2926,6 +3863,9 @@ int ParameterGroupComponent::doLayout(Rectangle<int> bounds)
     FlexBox mainbox;
     mainbox.flexDirection = FlexBox::Direction::row;
 
+    // grip area (painted in paint() when reorderable); reserved on every group so the
+    // power buttons of fixed and reorderable rows line up
+    mainbox.items.add(FlexItem(gripWidth, minitemh));
 
     FlexBox contentbox;
     contentbox.flexDirection = FlexBox::Direction::row;
@@ -2946,16 +3886,48 @@ int ParameterGroupComponent::doLayout(Rectangle<int> bounds)
             titlebox.items.add(FlexItem(titlew-enablew, minitemh, *m_namelabel).withMargin(margin).withFlex(1));
         }
 
-        mainbox.items.add(FlexItem(titlew, enablemaxh, titlebox).withMargin(1)/*.withAlignSelf(FlexItem::AlignSelf::center)*/);
+        auto titleitem = FlexItem(titlew, enablemaxh, titlebox).withMargin(1);
+        if (m_parcomps.empty())
+            titleitem = titleitem.withFlex(1); // title-only row (module edited in its own tab)
+        mainbox.items.add(titleitem);
     }
+
+    if (m_parcomps.empty()) {
+        // title-only row (Ratio mixer, Free filter), optionally with its editor expanded underneath
+        m_titleRowHeight = enablemaxh + 2;
+        const int resetw = m_resetButton ? 60 : 0;
+        mainbox.performLayout(bounds.withHeight(m_titleRowHeight).withTrimmedRight(30 + resetw)); // room for chevron + reset
+        if (m_resetButton)
+            m_resetButton->setBounds(bounds.getRight() - 30 - resetw, bounds.getY() + (m_titleRowHeight - 22) / 2, resetw - 6, 22);
+        int h = m_titleRowHeight;
+        if (m_expandContent != nullptr && m_expanded) {
+            m_expandContent->setBounds(bounds.getX() + gripWidth + 6, bounds.getY() + m_titleRowHeight + 2,
+                                       jmax(0, bounds.getWidth() - gripWidth - 14), m_expandHeight);
+            h += m_expandHeight + 10;
+        }
+        return h;
+    }
+
+    // one label width for the whole row (from the row width, not each control's width),
+    // so the value boxes of the first column line up from row to row
+    const int rowLabelWidth = bounds.getWidth() < 420 ? 60 : bounds.getWidth() < 560 ? 100 : 134; // 134 fits "Stretch amount" in bold
 
     for (int i = 0; i < m_parcomps.size(); ++i)
     {
+        m_parcomps[i]->setLabelWidth(rowLabelWidth);
         if (m_parcomps[i]->getComboBox()) {
             contentbox.items.add(FlexItem(choiceminitemw, minitemh, *m_parcomps[i]).withMargin(margin).withFlex(0.1));
         }
+        else if (m_parcomps[i]->getDrawableButton()) {
+            // icon toggle (e.g. direction): small square button
+            contentbox.items.add(FlexItem(40, minitemh, *m_parcomps[i]).withMargin(margin).withFlex(0));
+        }
+        else if (m_parcomps[i]->getToggleButton()) {
+            // checkboxes take only the room their label needs, at the end of the row
+            contentbox.items.add(FlexItem(togglew, minitemh, *m_parcomps[i]).withMargin(margin).withFlex(0));
+        }
         else {
-            contentbox.items.add(FlexItem(minitemw, minitemh, *m_parcomps[i]).withMargin(margin).withFlex(1));
+            contentbox.items.add(FlexItem(minitemw, minitemh, *m_parcomps[i]).withMargin(margin).withFlex(m_parcomps[i]->getLayoutFlex()));
         }
     }
 
@@ -2977,13 +3949,117 @@ void ParameterGroupComponent::resized()
 
 void ParameterGroupComponent::paint(Graphics & g)
 {
-    if (m_enableButton && m_enableButton->getToggleState()) {
-        g.setColour(m_selbgcolor);
-    } else {
-        g.setColour(m_bgcolor);
+    // on (or no power button): the normal row background; off: no fill and a fainter border, so switched-off
+    // rows recede. The power icon shows the state, so active rows don't need a coloured fill.
+    const bool isOn = !m_enableButton || m_enableButton->getToggleState() || !allowDisableFade;
+    const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
+    // off rows keep a faint version of the fill, so they still read as rows
+    g.setColour(isOn ? m_bgcolor : m_bgcolor.withMultipliedAlpha(0.4f));
+    g.fillRoundedRectangle(bounds, 6.0f);
+    // no borders: the fill separates active rows; an outline only appears while the row is being dragged
+    if (m_dragHighlighted) {
+        g.setColour(Theme::accent);
+        g.drawRoundedRectangle(bounds, 6.0f, 1.5f);
     }
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
-    //g.fillRect(0, 0, getWidth(), getHeight());
+
+    if (m_reorderable) {
+        // grip: two columns of dots
+        g.setColour(Theme::mutedText.withAlpha(0.8f));
+        const float cy = (m_expandContent != nullptr ? m_titleRowHeight : getHeight()) * 0.5f; // on the title line
+        const float dot = 2.6f, step = 5.0f;
+        for (int row = -2; row <= 2; ++row) {
+            for (int col = 0; col < 2; ++col) {
+                g.fillEllipse(4.5f + col * step, cy + row * step - dot * 0.5f, dot, dot);
+            }
+        }
+    }
+
+    if (m_expandContent != nullptr)
+    {
+        // chevron at the right of the title line: > collapsed, v expanded
+        const float cx = (float)getWidth() - 18.0f, cy = m_titleRowHeight * 0.5f, r = 4.5f;
+        Path chevron;
+        if (m_expanded) { chevron.startNewSubPath(cx - r, cy - r * 0.5f); chevron.lineTo(cx, cy + r * 0.5f); chevron.lineTo(cx + r, cy - r * 0.5f); }
+        else            { chevron.startNewSubPath(cx - r * 0.5f, cy - r); chevron.lineTo(cx + r * 0.5f, cy); chevron.lineTo(cx - r * 0.5f, cy + r); }
+        g.setColour(Theme::mutedText);
+        g.strokePath(chevron, PathStrokeType(1.6f, PathStrokeType::mitered, PathStrokeType::rounded));
+    }
+}
+
+void ParameterGroupComponent::setExpandableContent(Component* content, int height)
+{
+    m_expandContent = content;
+    m_expandHeight = height;
+    if (content != nullptr) {
+        addChildComponent(content);
+        content->setVisible(m_expanded);
+    }
+    m_lastForWidth = -1; // force min height recalculation
+}
+
+void ParameterGroupComponent::setResetAction(std::function<void()> action)
+{
+    if (!m_resetButton) {
+        // a quiet text link: no button background, muted text that brightens on hover
+        m_resetButton = std::make_unique<TextButton>("Reset");
+        m_resetButton->setColour(TextButton::buttonColourId, Colours::transparentBlack);
+        m_resetButton->setColour(TextButton::buttonOnColourId, Colours::transparentBlack);
+        m_resetButton->setColour(TextButton::textColourOffId, Theme::mutedText.withAlpha(0.75f));
+        m_resetButton->setColour(ComboBox::outlineColourId, Colours::transparentBlack);
+        m_resetButton->setMouseCursor(MouseCursor::PointingHandCursor);
+        m_resetButton->setTooltip("Reset this module's settings to their defaults");
+        addAndMakeVisible(m_resetButton.get());
+    }
+    m_resetButton->onClick = std::move(action);
+    m_lastForWidth = -1;
+    resized();
+}
+
+void ParameterGroupComponent::setExpanded(bool expanded)
+{
+    if (m_expanded == expanded)
+        return;
+    m_expanded = expanded;
+    if (m_expandContent != nullptr)
+        m_expandContent->setVisible(expanded);
+    m_lastForWidth = -1;
+    repaint();
+    if (ExpandedChanged)
+        ExpandedChanged(); // the owner re-lays out the rows (this row's height changed)
+}
+
+void ParameterGroupComponent::setReorderable(bool flag)
+{
+    m_reorderable = flag;
+    setMouseCursor(flag ? MouseCursor::DraggingHandCursor : MouseCursor::NormalCursor);
+    m_lastForWidth = -1; // force min height recalculation
+    resized();
+}
+
+void ParameterGroupComponent::mouseDown(const MouseEvent& e)
+{
+    if (m_reorderable && ReorderDragStarted)
+        ReorderDragStarted(e);
+}
+
+void ParameterGroupComponent::mouseDrag(const MouseEvent& e)
+{
+    if (m_reorderable && ReorderDragged && e.mouseWasDraggedSinceMouseDown())
+        ReorderDragged(e);
+}
+
+void ParameterGroupComponent::mouseDoubleClick(const MouseEvent&)
+{
+    for (auto* pc : m_parcomps)
+        pc->resetToDefault();
+}
+
+void ParameterGroupComponent::mouseUp(const MouseEvent& e)
+{
+    if (m_reorderable && ReorderDragEnded)
+        ReorderDragEnded();
+    if (Clicked && !e.mouseWasDraggedSinceMouseDown())
+        Clicked();
 }
 
 void ParameterGroupComponent::updateParameterComponents()
@@ -3007,8 +4083,12 @@ void ParameterGroupComponent::updateParameterComponents()
 
     for (auto& e : m_parcomps) {
         e->updateComponent();
-        e->setAlpha((enabled || !allowDisableFade) ? 1.0f : 0.5f);
+        e->setAlpha((enabled || !allowDisableFade) ? 1.0f : 0.42f);
     }
+    if (m_namelabel) // title-only rows (Ratio mixer, Free filter) fade too
+        m_namelabel->setAlpha((enabled || !allowDisableFade) ? 1.0f : 0.5f);
+    if (m_expandContent != nullptr)
+        m_expandContent->setAlpha((enabled || !allowDisableFade) ? 1.0f : 0.55f);
     repaint();
 }
 
@@ -3023,9 +4103,93 @@ void AudioFilePreviewComponent::processBlock(double sr, AudioBuffer<float>& buf)
 	}
 }
 
+PanelOverlay::PanelOverlay(const String& title, Component* content, std::unique_ptr<Component> ownedContent)
+	: m_content(content), m_ownedContent(std::move(ownedContent))
+{
+	setWantsKeyboardFocus(true);
+	m_heading.setText(title, dontSendNotification);
+	m_heading.setFont(Font(18.0f, Font::bold));
+	addAndMakeVisible(m_heading);
+	m_closeButton.setButtonText("Close");
+	m_closeButton.onClick = [this] { if (onDismiss) onDismiss(); };
+	addAndMakeVisible(m_closeButton);
+	if (m_content != nullptr)
+		addAndMakeVisible(m_content);
+}
+
+PanelOverlay::~PanelOverlay()
+{
+	// content that isn't owned (e.g. the settings view) just gets detached
+	if (m_content != nullptr && m_ownedContent == nullptr)
+		removeChildComponent(m_content);
+}
+
+juce::Rectangle<int> PanelOverlay::getPanelBounds() const
+{
+	const int w = jmin(m_panelWidth, getWidth());
+	const int x = jlimit(0, jmax(0, getWidth() - w), m_panelX);
+	int h = getHeight();
+	if (getContentHeight)
+		h = jmin(getHeight(), 10 + 36 + 8 + getContentHeight() + 12); // header + content + padding
+	return { x, 0, w, h };
+}
+
+void PanelOverlay::resized()
+{
+	auto content = getPanelBounds().reduced(10);
+	auto header = content.removeFromTop(36);
+	m_closeButton.setBounds(header.removeFromRight(64).reduced(0, 3));
+	m_heading.setBounds(header);
+	content.removeFromTop(8);
+	if (m_content != nullptr)
+		m_content->setBounds(content);
+}
+
+void PanelOverlay::paint(Graphics& g)
+{
+	g.fillAll(Theme::canvas.withAlpha(0.72f));
+	const auto panel = getPanelBounds();
+	DropShadow(Colours::black.withAlpha(0.8f), 22, { 0, 6 }).drawForRectangle(g, panel);
+	g.setColour(Theme::raised);
+	g.fillRoundedRectangle(panel.toFloat(), 6.0f);
+}
+
+void PanelOverlay::mouseDown(const MouseEvent& e)
+{
+	if (!getPanelBounds().contains(e.getPosition()) && onDismiss)
+		onDismiss();
+}
+
+bool PanelOverlay::keyPressed(const KeyPress& key)
+{
+	if (key == KeyPress::escapeKey && onDismiss)
+	{
+		onDismiss();
+		return true;
+	}
+	return false;
+}
+
 MyFileBrowserComponent::MyFileBrowserComponent(PaulstretchpluginAudioProcessor & p) :
 	 m_filefilter(p.m_afm->getWildcardForAllFormats(),String(),String()), m_proc(p)
 {
+	setWantsKeyboardFocus(true);
+	m_heading.setText("Audio browser", dontSendNotification);
+	m_heading.setFont(Font(18.0f, Font::bold));
+	addAndMakeVisible(m_heading);
+	m_closeButton.setButtonText("Close");
+	m_closeButton.onClick = [this] { if (onDismiss) onDismiss(); };
+	addAndMakeVisible(m_closeButton);
+	m_lastInputButton.onClick = [this] {
+		const auto previous = m_lastInputFile;
+		if (!loadFile(previous))
+			return;
+		m_fbcomp->setRoot(previous.getParentDirectory());
+		if (onDismiss)
+			onDismiss();
+	};
+	addChildComponent(m_lastInputButton);
+
 	String initiallocfn = m_proc.m_propsfile->m_props_file->getValue("importfilefolder",
 		File::getSpecialLocation(File::userHomeDirectory).getFullPathName());
 	File initialloc(initiallocfn);
@@ -3043,12 +4207,48 @@ MyFileBrowserComponent::~MyFileBrowserComponent()
 
 void MyFileBrowserComponent::resized()
 {
-	m_fbcomp->setBounds(0, 0, getWidth(), getHeight());
+	auto content = getPanelBounds().reduced(10);
+	auto header = content.removeFromTop(36);
+	m_closeButton.setBounds(header.removeFromRight(64).reduced(0, 3));
+	m_heading.setBounds(header);
+	content.removeFromTop(8);
+	if (m_lastInputButton.isVisible())
+	{
+		m_lastInputButton.setBounds(content.removeFromTop(30));
+		content.removeFromTop(8);
+	}
+	m_fbcomp->setBounds(content);
+}
+
+void MyFileBrowserComponent::updateLastInputShortcut()
+{
+	m_lastInputFile = m_proc.getLastInputFile();
+	m_lastInputButton.setVisible(m_lastInputFile != File{});
+	m_lastInputButton.setButtonText("Last input - " + m_lastInputFile.getFileName());
+	m_lastInputButton.setTooltip(m_lastInputFile.getFullPathName());
+	resized();
 }
 
 void MyFileBrowserComponent::paint(Graphics & g)
 {
-	g.fillAll(Colours::black.withAlpha(0.9f));
+	// same look as the Output and Settings panels
+	g.fillAll(Theme::canvas.withAlpha(0.72f));
+	const auto panel = getPanelBounds();
+	DropShadow(Colours::black.withAlpha(0.8f), 22, { 0, 6 }).drawForRectangle(g, panel);
+	g.setColour(Theme::raised);
+	g.fillRoundedRectangle(panel.toFloat(), 6.0f);
+}
+
+juce::Rectangle<int> MyFileBrowserComponent::getPanelBounds() const
+{
+	const int w = jmin(getWidth(), jlimit(270, 580, roundToInt(getWidth() * 0.55f)));
+	return getLocalBounds().withWidth(w).withX(jlimit(0, jmax(0, getWidth() - w), m_panelX));
+}
+
+void MyFileBrowserComponent::mouseDown(const MouseEvent& event)
+{
+	if (!getPanelBounds().contains(event.getPosition()) && onDismiss)
+		onDismiss();
 }
 
 void MyFileBrowserComponent::selectionChanged()
@@ -3061,8 +4261,16 @@ void MyFileBrowserComponent::fileClicked(const File & file, const MouseEvent & e
 
 void MyFileBrowserComponent::fileDoubleClicked(const File & file)
 {
-	m_proc.setAudioFile(URL(file));
-	m_proc.m_propsfile->m_props_file->setValue("importfilefolder", file.getParentDirectory().getFullPathName());
+	loadFile(file);
+}
+
+bool MyFileBrowserComponent::loadFile(const File& file)
+{
+	const bool loaded = m_proc.setAudioFile(URL(file)).isEmpty();
+	if (loaded)
+		m_proc.m_propsfile->m_props_file->setValue("importfilefolder", file.getParentDirectory().getFullPathName());
+	updateLastInputShortcut();
+	return loaded;
 }
 
 void MyFileBrowserComponent::browserRootChanged(const File & newRoot)

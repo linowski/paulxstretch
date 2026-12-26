@@ -35,6 +35,7 @@ ProcessedStretch::~ProcessedStretch()
 void ProcessedStretch::set_parameters(ProcessParameters *ppar)
 {
 	pars=*ppar;
+	set_smear(pars.smear);
 	//update_free_filter();
 }
 

@@ -77,6 +77,11 @@ void MyBufferingAudioSource::releaseResources()
 
 void MyBufferingAudioSource::getNextAudioBlock (const AudioSourceChannelInfo& info)
 {
+    readNextAudioBlock (info);
+}
+
+int MyBufferingAudioSource::readNextAudioBlock (const AudioSourceChannelInfo& info)
+{
     const ScopedLock sl (bufferStartPosLock);
 
     auto start = bufferValidStart.load();
@@ -132,8 +137,26 @@ void MyBufferingAudioSource::getNextAudioBlock (const AudioSourceChannelInfo& in
             }
         }
 
-        nextPlayPos += info.numSamples;
+        nextPlayPos += validEnd;
     }
+    return validEnd - validStart;
+}
+
+void MyBufferingAudioSource::setReadAheadEnabled (bool enabled)
+{
+    if (readAheadEnabled != enabled)
+        resetSource ([this, enabled] { readAheadEnabled = enabled; });
+}
+
+void MyBufferingAudioSource::resetSource (const std::function<void()>& changeSource)
+{
+    const ScopedLock sourceLock (sourceReadLock);
+    changeSource();
+    {
+        const ScopedLock bufferLock (bufferStartPosLock);
+        bufferValidStart = bufferValidEnd = nextPlayPos.load();
+    }
+    backgroundThread.moveToFrontOfQueue (this);
 }
 
 bool MyBufferingAudioSource::waitForNextAudioBlockReady (const AudioSourceChannelInfo& info, uint32 timeout)
@@ -200,6 +223,10 @@ void MyBufferingAudioSource::setNextReadPosition (int64 newPosition)
 
 bool MyBufferingAudioSource::readNextBufferChunk()
 {
+    const ScopedLock sourceLock (sourceReadLock);
+    if (! readAheadEnabled)
+        return false;
+
     int64 newBVS, newBVE, sectionToReadStart, sectionToReadEnd;
 
     {
@@ -290,7 +317,14 @@ void MyBufferingAudioSource::readBufferSection (int64 start, int length, int buf
 
 int MyBufferingAudioSource::useTimeSlice()
 {
-    return readNextBufferChunk() ? 1 : 100;
+    if (!readAheadEnabled)
+        return 100;
+    if (readNextBufferChunk())
+        return 1;
+
+    // Poll sooner when the available read-ahead represents less playback time.
+    const auto refillIntervalMs = 250.0 * numberOfSamplesToBuffer / jmax (1.0, sampleRate);
+    return static_cast<int> (jlimit (2.0, 10.0, refillIntervalMs));
 }
 
 double MyBufferingAudioSource::getPercentReady() const

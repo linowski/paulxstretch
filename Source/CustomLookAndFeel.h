@@ -6,6 +6,24 @@
 
 #include "JuceHeader.h"
 
+namespace PaulXStretchColours
+{
+    inline const Colour canvas { 0xff12161c };
+    inline const Colour panel { 0xff1b232d };
+    inline const Colour raised { 0xff252f3b };
+    inline const Colour well { 0xff101820 };
+    inline const Colour border { 0xff384656 };
+    inline const Colour text { 0xffe8eff6 };
+    inline const Colour mutedText { 0xffa9b8c8 };
+    inline const Colour accent { 0xff80ded1 };
+    inline const Colour accentTrack { 0xff4a9b95 };
+    inline const Colour accentPanel { 0xff233e41 };
+    inline const Colour recording { 0xffff877f };
+    inline const Colour recordingPanel { 0xff482c33 };
+    inline const Colour fftWindow { 0xffe9c27d };   // soft amber, FFT window overlay
+    inline const Colour freeze { 0xff9fc8ff };      // ice blue, frozen state
+    inline const Colour smear { fftWindow };        // smear shares the FFT amber: it's part of the same window display
+}
 
 class CustomLookAndFeel   : public LookAndFeel_V4
 {
@@ -27,6 +45,8 @@ public:
     int getTabButtonSpaceAroundImage() override;
 
     int getTabButtonBestWidth (TabBarButton&, int tabDepth) override;
+    int getTabButtonOverlap (int tabDepth) override { return 0; } // the default (-1) makes the bar rescale the tabs
+    static juce::Rectangle<float> getTabShapeBounds (const TabBarButton&); // where a tab is drawn, inside its button
     juce::Rectangle<int> getTabButtonExtraComponentBounds (const TabBarButton&, juce::Rectangle<int>& textArea, Component& extraComp) override;
 
     void createTabTextLayout (const TabBarButton& button, float length, float depth,
@@ -116,6 +136,15 @@ protected:
 public:
 
 
+};
+
+// Tabs at the top whose front tab and page share one continuous outline.
+class FramedTabs : public TabbedComponent
+{
+public:
+    explicit FramedTabs (Colour surroundings); // the colour around it, shown outside the rounded bottom corners
+    void paintOverChildren (Graphics&) override;
+    const Colour outside;
 };
 
 class CustomBigTextLookAndFeel   : public CustomLookAndFeel

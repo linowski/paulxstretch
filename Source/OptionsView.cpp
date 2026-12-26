@@ -44,9 +44,8 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
 
     mOptionsComponent = std::make_unique<Component>();
 
-    mSettingsTab = std::make_unique<TabbedComponent>(TabbedButtonBar::Orientation::TabsAtTop);
+    mSettingsTab = std::make_unique<FramedTabs>(PaulXStretchColours::raised); // the panel it sits in
     mSettingsTab->setTabBarDepth(36);
-    mSettingsTab->setOutline(0);
     mSettingsTab->getTabbedButtonBar().setMinimumTabScaleFactor(0.1f);
     //mSettingsTab->addComponentListener(this);
 
@@ -65,6 +64,14 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
     mOptionsCaptureWithTransportButton = std::make_unique<ToggleButton>(TRANS("Capture when host transport running"));
     mOptionsCaptureWithTransportButton->onClick = [this] () {
         toggleBool(processor.m_capture_when_host_plays);
+    };
+
+    mOptionsAllowTinyFFTButton = std::make_unique<ToggleButton>(TRANS("Allow very small FFT sizes (gritty)"));
+    mOptionsAllowTinyFFTButton->setTooltip(TRANS("Off: FFT size never goes below 2048 samples, which protects against the harsh, buzzy sound of tiny windows. On: the full range, for deliberately gritty textures."));
+    mOptionsAllowTinyFFTButton->onClick = [this] () {
+        processor.m_allow_tiny_fft = mOptionsAllowTinyFFTButton->getToggleState();
+        processor.m_fft_refresh_requested = true;
+        processor.setDirty();
     };
 
     mOptionsRestorePlayStateButton = std::make_unique<ToggleButton>(TRANS("Restore playing state"));
@@ -120,23 +127,49 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
     mRecBitsChoice->addItem(TRANS("32 bit"), 32); 
 
 
-    mRecFormatStaticLabel = std::make_unique<Label>("", TRANS("Recorded File Format:"));
+    mRecFormatStaticLabel = std::make_unique<Label>("", TRANS("Recorded file format"));
     configLabel(mRecFormatStaticLabel.get(), false);
-    mRecFormatStaticLabel->setJustificationType(Justification::centredRight);
+    mRecFormatStaticLabel->setJustificationType(Justification::centredLeft);
 
 
-    mRecLocationStaticLabel = std::make_unique<Label>("", TRANS("Record Location:"));
+    mRecLocationStaticLabel = std::make_unique<Label>("", TRANS("Record location"));
     configLabel(mRecLocationStaticLabel.get(), false);
-    mRecLocationStaticLabel->setJustificationType(Justification::centredRight);
+    mRecLocationStaticLabel->setJustificationType(Justification::centredLeft);
 
     mRecLocationButton = std::make_unique<TextButton>("fileloc");
     mRecLocationButton->setButtonText("");
     mRecLocationButton->setLookAndFeel(&smallLNF);
     mRecLocationButton->addListener(this);
 
-    mOptionsCaptureBufferStaticLabel = std::make_unique<Label>("", TRANS("Capture Buffer Length:"));
+    // processing channels: how many channels the stretch engine reads (live input / capture) and produces.
+    // These are plugin parameters (saved with the project), separate from the audio device's channels.
+    mChannelsRow = std::make_unique<ChannelsRow>();
+    {
+        auto& row = *mChannelsRow;
+        row.title.setText(TRANS("Processing channels"), dontSendNotification);
+        configLabel(&row.title, false);
+        row.title.setJustificationType(Justification::centredLeft);
+        row.title.setTooltip(TRANS("How many channels the stretch engine reads from live input and produces. Separate from the audio device's active channels."));
+        row.inLabel.setText(TRANS("In"), dontSendNotification);
+        row.outLabel.setText(TRANS("Out"), dontSendNotification);
+        for (auto* l : { &row.inLabel, &row.outLabel }) {
+            configLabel(l, false);
+            l->setJustificationType(Justification::centredRight);
+        }
+        for (auto* sl : { &row.inSlider, &row.outSlider }) {
+            sl->setTextBoxStyle(Slider::TextBoxLeft, false, 34, 28);
+            row.addAndMakeVisible(sl);
+        }
+        for (auto* c : { (Component*)&row.title, (Component*)&row.inLabel, (Component*)&row.outLabel })
+            row.addAndMakeVisible(c);
+        row.inAttachment = std::make_unique<SliderParameterAttachment>(*processor.getIntParameter(cpi_num_inchans), row.inSlider);
+        row.outAttachment = std::make_unique<SliderParameterAttachment>(*processor.getIntParameter(cpi_num_outchans), row.outSlider);
+    }
+    mOptionsComponent->addAndMakeVisible(mChannelsRow.get()); // moved to the AUDIO tab below when that tab exists
+
+    mOptionsCaptureBufferStaticLabel = std::make_unique<Label>("", TRANS("Capture buffer length"));
     configLabel(mOptionsCaptureBufferStaticLabel.get(), false);
-    mOptionsCaptureBufferStaticLabel->setJustificationType(Justification::centredRight);
+    mOptionsCaptureBufferStaticLabel->setJustificationType(Justification::centredLeft);
 
     mCaptureBufferChoice = std::make_unique<SonoChoiceButton>();
     mCaptureBufferChoice->addChoiceListener(this);
@@ -164,6 +197,19 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
     
     addAndMakeVisible(mSettingsTab.get());
 
+    // same section headings as the Export panel
+    for (auto [heading, text] : { std::pair<Label*, const char*>{ &mPlaybackHeading, "PLAYBACK" },
+                                  std::pair<Label*, const char*>{ &mCaptureHeading, "CAPTURE" },
+                                  std::pair<Label*, const char*>{ &mRecordingHeading, "RECORDING" },
+                                  std::pair<Label*, const char*>{ &mInterfaceHeading, "INTERFACE" } })
+    {
+        heading->setText(TRANS(text), dontSendNotification);
+        heading->setFont(Font(11.5f, Font::bold));
+        heading->setColour(Label::textColourId, PaulXStretchColours::mutedText.withAlpha(0.75f));
+        heading->setJustificationType(Justification::bottomLeft);
+        mOptionsComponent->addAndMakeVisible(heading);
+    }
+
     mOptionsComponent->addAndMakeVisible(mCaptureBufferChoice.get());
     mOptionsComponent->addAndMakeVisible(mOptionsCaptureBufferStaticLabel.get());
     mOptionsComponent->addAndMakeVisible(mOptionsLoadFileWithPluginButton.get());
@@ -180,6 +226,7 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
     mOptionsComponent->addAndMakeVisible(mOptionsDumpPresetToClipboardButton.get());
 #endif
     mOptionsComponent->addAndMakeVisible(mOptionsShowTechnicalInfoButton.get());
+    mOptionsComponent->addAndMakeVisible(mOptionsAllowTinyFFTButton.get());
     mOptionsComponent->addAndMakeVisible(mOptionsResetParamsButton.get());
 
     mOptionsComponent->addAndMakeVisible(mOptionsSliderSnapToMouseButton.get());
@@ -254,14 +301,37 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
             mAudioDeviceSelector->setItemHeight(44);
 #endif
 
+            // standalone: the processing channel counts follow the active device channels chosen in this tab,
+            // so the separate In/Out controls are not shown
+            mChannelsInAudioTab = true;
+            mChannelsRow->setVisible(false);
+            mWatchedDeviceManager = getAudioDeviceManager();
+            mWatchedDeviceManager->addChangeListener(this);
+            syncProcessingChannelsFromDevice();
+
             mAudioOptionsViewport = std::make_unique<Viewport>();
             mAudioOptionsViewport->setViewedComponent(mAudioDeviceSelector.get(), false);
-
-
+            mAudioOptionsViewport->setScrollBarsShown(true, false); // the selector is wider than the view, see resized()
+            mAudioDeviceSelector->setLookAndFeel(&audioFormLNF);
+#if JUCE_WINDOWS
+            mWindowsAudioPanel = std::make_unique<WindowsAudioPanel>(*mAudioOptionsViewport);
+            auto& followOutput = mWindowsAudioPanel->followOutput;
+            followOutput.setToggleState(processor.followsWindowsOutput(), dontSendNotification);
+            followOutput.setTooltip("Use the Windows default output in shared Windows Audio modes.");
+            followOutput.onClick = [this] {
+                processor.setFollowWindowsOutput(mWindowsAudioPanel->followOutput.getToggleState());
+                if (auto* manager = getAudioDeviceManager())
+                    manager->sendChangeMessage();
+            };
+#endif
         }
 
         if (firsttime) {
-            mSettingsTab->addTab(TRANS("AUDIO"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mAudioOptionsViewport.get(), false);
+            Component* audioPanel = mAudioOptionsViewport.get();
+#if JUCE_WINDOWS
+            audioPanel = mWindowsAudioPanel.get();
+#endif
+            mSettingsTab->addTab(TRANS("AUDIO"), PaulXStretchColours::panel, audioPanel, false);
         }
 
     }
@@ -271,8 +341,8 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
     mOtherOptionsViewport = std::make_unique<Viewport>();
     mOtherOptionsViewport->setViewedComponent(mOptionsComponent.get(), false);
 
-    mSettingsTab->addTab(TRANS("OPTIONS"),Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mOtherOptionsViewport.get(), false);
-    mSettingsTab->addTab(TRANS("ABOUT"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mAboutViewport.get(), false);
+    mSettingsTab->addTab(TRANS("OPTIONS"), PaulXStretchColours::panel, mOtherOptionsViewport.get(), false);
+    mSettingsTab->addTab(TRANS("ABOUT"), PaulXStretchColours::panel, mAboutViewport.get(), false);
 
     setFocusContainerType(FocusContainerType::keyboardFocusContainer);
 
@@ -292,7 +362,35 @@ OptionsView::OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<Au
 
 }
 
-OptionsView::~OptionsView() {}
+OptionsView::~OptionsView()
+{
+    if (mWatchedDeviceManager != nullptr)
+        mWatchedDeviceManager->removeChangeListener(this);
+}
+
+void OptionsView::changeListenerCallback(ChangeBroadcaster*)
+{
+    syncProcessingChannelsFromDevice();
+}
+
+void OptionsView::syncProcessingChannelsFromDevice()
+{
+    if (mWatchedDeviceManager == nullptr)
+        return;
+    auto* device = mWatchedDeviceManager->getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+    auto setCount = [] (AudioParameterInt* par, int count) {
+        const int v = jlimit(par->getRange().getStart(), par->getRange().getEnd(), count);
+        if (par->get() != v) {
+            par->beginChangeGesture();
+            par->setValueNotifyingHost(par->convertTo0to1((float)v));
+            par->endChangeGesture();
+        }
+    };
+    setCount(processor.getIntParameter(cpi_num_inchans), device->getActiveInputChannels().countNumberOfSetBits());
+    setCount(processor.getIntParameter(cpi_num_outchans), device->getActiveOutputChannels().countNumberOfSetBits());
+}
 
 juce::Rectangle<int> OptionsView::getMinimumContentBounds() const {
     int defWidth = 200;
@@ -376,6 +474,7 @@ void OptionsView::updateState(bool ignorecheck)
     mOptionsPlayWithTransportButton->setToggleState(processor.m_play_when_host_plays, dontSendNotification);
     mOptionsCaptureWithTransportButton->setToggleState(processor.m_capture_when_host_plays, dontSendNotification);
     mOptionsRestorePlayStateButton->setToggleState(processor.m_restore_playstate, dontSendNotification);
+    mOptionsAllowTinyFFTButton->setToggleState(processor.m_allow_tiny_fft, dontSendNotification);
     mOptionsMutePassthroughWhenCaptureButton->setToggleState(processor.m_mute_while_capturing, dontSendNotification);
     mOptionsMuteProcessedWhenCaptureButton->setToggleState(processor.m_mute_processed_while_capturing, dontSendNotification);
     mOptionsSaveCaptureToDiskButton->setToggleState(processor.m_save_captured_audio, dontSendNotification);
@@ -464,9 +563,9 @@ void OptionsView::resized()
     int minSliderWidth = 50;
     int minPannerWidth = 40;
     int maxPannerWidth = 100;
-    int minitemheight = 36;
+    int minitemheight = 28; // same as the Export panel
     int knobitemheight = 80;
-    int minpassheight = 30;
+    int minpassheight = 28;
     int setitemheight = 36;
     int minButtonWidth = 90;
     int sliderheight = 44;
@@ -495,7 +594,9 @@ void OptionsView::resized()
     auto innerbounds = mSettingsTab->getLocalBounds();
 
     if (mAudioDeviceSelector) {
-        mAudioDeviceSelector->setBounds(Rectangle<int>(0,0,innerbounds.getWidth() - 10,mAudioDeviceSelector->getHeight()));
+        // JUCE ends the controls at 95% of the width: size it so they end formInset from the right edge
+        const int formWidth = roundToInt((innerbounds.getWidth() - 2 * formInset) / 0.95f);
+        mAudioDeviceSelector->setBounds(Rectangle<int>(0,0,formWidth,mAudioDeviceSelector->getHeight()));
     }
     mOptionsComponent->setBounds(Rectangle<int>(0,0,innerbounds.getWidth() - 10, minOptionsHeight));
 
@@ -522,8 +623,7 @@ void OptionsView::resized()
     FlexBox capbufBox;
     capbufBox.flexDirection = FlexBox::Direction::row;
     capbufBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
-    capbufBox.items.add(FlexItem(130, minitemheight, *mOptionsCaptureBufferStaticLabel).withMargin(0).withFlex(0));
-    capbufBox.items.add(FlexItem(5, 12).withFlex(0));
+    capbufBox.items.add(FlexItem(formLabelWidth, minitemheight, *mOptionsCaptureBufferStaticLabel).withMargin(0).withFlex(0));
     capbufBox.items.add(FlexItem(minw, minitemheight, *mCaptureBufferChoice).withMargin(0).withFlex(1));
 
     FlexBox rpsBox;
@@ -568,6 +668,11 @@ void OptionsView::resized()
     resetBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
     resetBox.items.add(FlexItem(minw, minpassheight, *mOptionsResetParamsButton).withMargin(0).withFlex(1));
 
+    FlexBox tinyfftBox;
+    tinyfftBox.flexDirection = FlexBox::Direction::row;
+    tinyfftBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
+    tinyfftBox.items.add(FlexItem(minw, minpassheight, *mOptionsAllowTinyFFTButton).withMargin(0).withFlex(1));
+
     FlexBox showtiBox;
     showtiBox.flexDirection = FlexBox::Direction::row;
     showtiBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
@@ -575,56 +680,64 @@ void OptionsView::resized()
 
     FlexBox optionsRecordDirBox;
     optionsRecordDirBox.flexDirection = FlexBox::Direction::row;
-    optionsRecordDirBox.items.add(FlexItem(115, minitemheight, *mRecLocationStaticLabel).withMargin(0).withFlex(0));
+    optionsRecordDirBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
+    optionsRecordDirBox.items.add(FlexItem(formLabelWidth, minitemheight, *mRecLocationStaticLabel).withMargin(0).withFlex(0));
     optionsRecordDirBox.items.add(FlexItem(minButtonWidth, minitemheight, *mRecLocationButton).withMargin(0).withFlex(3));
 
     FlexBox optionsRecordFormatBox;
     optionsRecordFormatBox.flexDirection = FlexBox::Direction::row;
-    optionsRecordFormatBox.items.add(FlexItem(115, minitemheight, *mRecFormatStaticLabel).withMargin(0).withFlex(0));
+    optionsRecordFormatBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
+    optionsRecordFormatBox.items.add(FlexItem(formLabelWidth, minitemheight, *mRecFormatStaticLabel).withMargin(0).withFlex(0));
     optionsRecordFormatBox.items.add(FlexItem(minButtonWidth, minitemheight, *mRecFormatChoice).withMargin(0).withFlex(1));
     optionsRecordFormatBox.items.add(FlexItem(2, 4));
     optionsRecordFormatBox.items.add(FlexItem(80, minitemheight, *mRecBitsChoice).withMargin(0).withFlex(0.25));
     
+    FlexBox channelsBox; // only used when there is no AUDIO tab (plugin): then the channels row lives here
+    channelsBox.flexDirection = FlexBox::Direction::row;
+    channelsBox.items.add(FlexItem(leftmargin, 12).withFlex(0));
+    channelsBox.items.add(FlexItem(440, minitemheight, *mChannelsRow).withMargin(0).withFlex(0));
+
     int vgap = 0;
-    
+
     FlexBox optionsBox;
     optionsBox.flexDirection = FlexBox::Direction::column;
-    optionsBox.items.add(FlexItem(4, 6));
-    optionsBox.items.add(FlexItem(minw, minpassheight, lfwpBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, pwtBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, cwtBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, rpsBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap + 6));
-    
-    optionsBox.items.add(FlexItem(minw, minitemheight, capbufBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, mpwcBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, mprwcBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, sctdBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, eramBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap + 6));
+    auto addHeading = [&] (Label& heading, bool first) {
+        optionsBox.items.add(FlexItem(minw, 18, heading).withMargin({ first ? 8.0f : 12.0f, 0.0f, 4.0f, 11.0f }).withFlex(0));
+    };
+    auto addRow = [&] (FlexBox& row, int height) {
+        optionsBox.items.add(FlexItem(minw, height, row).withMargin(2).withFlex(0));
+        optionsBox.items.add(FlexItem(4, vgap));
+    };
 
-    optionsBox.items.add(FlexItem(minw, minpassheight, ssnapBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
-    optionsBox.items.add(FlexItem(minw, minpassheight, showtiBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap + 6));
+    addHeading(mPlaybackHeading, true);
+    addRow(lfwpBox, minpassheight);
+    addRow(rpsBox, minpassheight);
+    addRow(pwtBox, minpassheight);
+    addRow(tinyfftBox, minpassheight);
+    if (!mChannelsInAudioTab)
+        addRow(channelsBox, minitemheight);
 
+    addHeading(mCaptureHeading, false);
+    addRow(capbufBox, minitemheight);
+    addRow(cwtBox, minpassheight);
+    addRow(mpwcBox, minpassheight);
+    addRow(mprwcBox, minpassheight);
+    addRow(sctdBox, minpassheight);
+    addRow(eramBox, minpassheight);
+
+    addHeading(mRecordingHeading, false);
 #if !(JUCE_IOS || JUCE_ANDROID)
-    optionsBox.items.add(FlexItem(minw, minitemheight, optionsRecordDirBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap + 2));
+    addRow(optionsRecordDirBox, minitemheight);
 #endif
-    optionsBox.items.add(FlexItem(minw, minitemheight, optionsRecordFormatBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
+    addRow(optionsRecordFormatBox, minitemheight);
 
-    optionsBox.items.add(FlexItem(4, vgap + 4));
-    optionsBox.items.add(FlexItem(minw, minpassheight, resetBox).withMargin(2).withFlex(0));
-    optionsBox.items.add(FlexItem(4, vgap));
+    addHeading(mInterfaceHeading, false);
+    addRow(ssnapBox, minpassheight);
+    addRow(showtiBox, minpassheight);
+
+    optionsBox.items.add(FlexItem(4, 10));
+    addRow(resetBox, minpassheight);
+    optionsBox.items.add(FlexItem(4, 6));
 
 #if JUCE_DEBUG
     optionsBox.items.add(FlexItem(4, vgap + 4));
@@ -639,7 +752,7 @@ void OptionsView::resized()
 
     optionsBox.performLayout(mOptionsComponent->getLocalBounds());
 
-    prefHeight = minOptionsHeight + mSettingsTab->getTabBarDepth();
+    prefHeight = minOptionsHeight + mSettingsTab->getTabBarDepth() + 4; // + the 2px inset around the tabs
 }
 
 void OptionsView::showAudioTab()

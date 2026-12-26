@@ -40,6 +40,7 @@ FFT::FFT(int nsamples_, bool no_inverse)
 	freq.resize(nsamples/2+1);
 	for (int i=0;i<nsamples/2+1;i++) 
 		freq[i]=0.0;
+	phase.assign(nsamples/2+1, 0.0f);
 	window.data.resize(nsamples);
 	for (int i=0;i<nsamples;i++) 
 		window.data[i]=0.707f;
@@ -106,7 +107,7 @@ FFT::~FFT()
 #endif
 };
 
-void FFT::smp2freq()
+void FFT::smp2freq(bool computePhase)
 {
 #if PS_USE_VDSP_FFT
 
@@ -137,6 +138,11 @@ void FFT::smp2freq()
     vDSP_vsmul(A.realp, 1, &scale, A.realp, 1, halfsamples);
     vDSP_vsmul(A.imagp, 1, &scale, A.imagp, 1, halfsamples);
 
+    if (computePhase) {
+        for (int i=1; i < halfsamples; i++)
+            phase[i] = atan2(A.imagp[i], A.realp[i]);
+    }
+
     // Absolute square (equivalent to mag^2)
     vDSP_zvmags(&A, 1, freq.data(), 1, halfsamples);
 
@@ -157,6 +163,11 @@ void FFT::smp2freq()
     pffft_transform_ordered(planpffft, smp.data(), databuf, m_work.data(), PFFFT_FORWARD);
 
     data[1] = 0.0f;
+
+    if (computePhase) {
+        for (int k=1, l=2; k < halfsamples; ++k, l+=2)
+            phase[k] = atan2(databuf[l+1], databuf[l]);
+    }
 
     // compute magnitude
 
@@ -182,13 +193,15 @@ void FFT::smp2freq()
         REALTYPE s=data[nsamples-i];
 
         freq[i]=sqrt(c*c+s*s);
+        if (computePhase)
+            phase[i]=atan2(s,c);
     };
     freq[0]=0.0;
 
 #endif
 };
 
-void FFT::freq2smp()
+void FFT::freq2smp(const REALTYPE* phases)
 {
 	const REALTYPE inv_2p15_2pi=1.0f/16384.0f*(float)c_PI;
 
@@ -202,10 +215,11 @@ void FFT::freq2smp()
 
     for (int i=1;i<nsamples/2;i++)
     {
-        unsigned int rand = m_randdist(m_randgen);
-        REALTYPE phase = rand*inv_2p15_2pi;
-        m_workReal[i] = freq[i]*cos(phase);
-        m_workImag[i] = freq[i]*sin(phase);
+        REALTYPE ph;
+        if (phases) ph = phases[i];
+        else { unsigned int rand = m_randdist(m_randgen); ph = rand*inv_2p15_2pi; }
+        m_workReal[i] = freq[i]*cos(ph);
+        m_workImag[i] = freq[i]*sin(ph);
 
     };
     m_workReal[0] = m_workImag[0] = 0.0;
@@ -227,10 +241,11 @@ void FFT::freq2smp()
 
     for (int i=1; i < halfsamples; ++i)
     {
-        unsigned int rand = m_randdist(m_randgen);
-        REALTYPE phase=rand*inv_2p15_2pi;
-        data[i*2] = freq[i]*cos(phase);
-        data[i*2+1] = freq[i]*sin(phase);
+        REALTYPE ph;
+        if (phases) ph = phases[i];
+        else { unsigned int rand = m_randdist(m_randgen); ph = rand*inv_2p15_2pi; }
+        data[i*2] = freq[i]*cos(ph);
+        data[i*2+1] = freq[i]*sin(ph);
 
     };
     data[0] = data[1] = 0.0;
@@ -246,10 +261,11 @@ void FFT::freq2smp()
 
     for (int i=1;i<nsamples/2;i++)
     {
-        unsigned int rand = m_randdist(m_randgen);
-        REALTYPE phase=rand*inv_2p15_2pi;
-        data[i]=freq[i]*cos(phase);
-        data[nsamples-i]=freq[i]*sin(phase);
+        REALTYPE ph;
+        if (phases) ph = phases[i];
+        else { unsigned int rand = m_randdist(m_randgen); ph = rand*inv_2p15_2pi; }
+        data[i]=freq[i]*cos(ph);
+        data[nsamples-i]=freq[i]*sin(ph);
 
     };
     data[0]=data[nsamples/2+1]=data[nsamples/2]=0.0;
@@ -306,6 +322,11 @@ Stretch::Stretch(REALTYPE rap_,int /*bufsize_*/,FFTWindow w,bool bypass_,REALTYP
 	c_pos_percents=0.0;
 	extra_onset_time_credit=0.0;
 	skip_samples=0;
+
+	// a different seed per stretcher (one per channel): identical seeds would give left and right the
+	// same random phase offsets and collapse the stereo width below 100% Smear
+	static std::atomic<unsigned int> smearSeed { 12345 };
+	m_smearRand.seed(smearSeed.fetch_add(7919));
 };
 
 Stretch::~Stretch()
@@ -337,6 +358,7 @@ void Stretch::do_analyse_inbuf(REALTYPE *smps){
 };
 
 void Stretch::do_next_inbuf_smps(REALTYPE *smps){
+    m_inputCount += bufsize;
     FloatVectorOperations::copy(very_old_smps.data(), old_smps.data(), bufsize);
     FloatVectorOperations::copy(old_smps.data(), new_smps.data(), bufsize);
     FloatVectorOperations::copy(new_smps.data(), smps, bufsize);
@@ -405,6 +427,13 @@ void Stretch::setBufferSize(int bufsize_)
 	}
 	jassert(infft != nullptr && fft != nullptr && outfft != nullptr);
 	fill_container(outfft->smp, 0.0f);
+	hasPreviousOutputFrame = false;
+	m_prevAnaPhase.assign(bufsize + 1, 0.0f);
+	m_synthPhase.assign(bufsize + 1, 0.0f);
+	m_binFreq.assign(bufsize + 1, 0.0f);
+	m_outPhase.assign(bufsize + 1, 0.0f);
+	m_peakOf.assign(bufsize + 1, 0);
+	m_pvValid = false;
 	for (int i = 0; i<bufsize * 2; i++) {
 		old_out_smps[i] = 0.0;
 	};
@@ -432,6 +461,14 @@ REALTYPE Stretch::process(REALTYPE *smps,int nsmps)
 			return 0.0;
 		};
 		if (nsmps!=0){//new data arrived: update the frequency components
+			if (nsmps==get_max_bufsize())
+			{
+				// buffer refill (start/seek): restart phase tracking, and don't overlap the first new frame with
+				// the last frame from before the seek. That frame was made with the old position/settings and
+				// would fade the old sound out over half an FFT window (up to seconds at large FFT sizes).
+				m_pvValid = false;
+				hasPreviousOutputFrame = false;
+			}
 			do_analyse_inbuf(smps);		
 			if (nsmps==get_max_bufsize()) {
 				for (int k=bufsize;k<get_max_bufsize();k+=bufsize) do_analyse_inbuf(smps+k);
@@ -464,8 +501,9 @@ REALTYPE Stretch::process(REALTYPE *smps,int nsmps)
          */
 
 		//compute the output spectrum
+		const bool coherent = m_smear < 0.999f;
 		fft->applywindow(window_type);
-		fft->smp2freq();
+		fft->smp2freq(coherent);
 
         //for (int i=0;i<bufsize;i++) outfft->freq[i]=fft->freq[i];
         FloatVectorOperations::copy(outfft->freq.data(), fft->freq.data(), bufsize);
@@ -477,7 +515,20 @@ REALTYPE Stretch::process(REALTYPE *smps,int nsmps)
 
 		process_spectrum(outfft->freq.data());
 
+		if (coherent)
+		{
+			makeCoherentOutput(start_pos);
+		}
+		else
+		{
+		m_pvValid = false;
 		outfft->freq2smp();
+		if (!hasPreviousOutputFrame)
+		{
+			// Prime the overlap so startup does not fade in over an entire FFT window.
+			FloatVectorOperations::copy(old_out_smps.data(), outfft->smp.data(), bufsize);
+			hasPreviousOutputFrame = true;
+		}
 
 		//make the output buffer
 		REALTYPE tmp=(float)(1.0/(float) bufsize*c_PI);
@@ -495,6 +546,7 @@ REALTYPE Stretch::process(REALTYPE *smps,int nsmps)
 		//copy the current output buffer to old buffer
         //for (int i=0;i<bufsize*2;i++) old_out_smps[i]=outfft->smp[i];
         FloatVectorOperations::copy(old_out_smps.data(), outfft->smp.data(), 2*bufsize);
+		} // classic (random phase) path
 
 	};
 
@@ -514,6 +566,7 @@ REALTYPE Stretch::process(REALTYPE *smps,int nsmps)
 		//int result=0;
 		if (remained_samples>=1.0){
 			skip_samples=(int)(floor(remained_samples-1.0)*bufsize);
+			m_inputCount += skip_samples; // the caller skips these input samples
 			remained_samples=remained_samples-floor(remained_samples);
 			require_new_buffer=true;
 		}else{
@@ -556,6 +609,126 @@ int Stretch::get_skip_nsamples(){
 	if (freezing||bypass) return 0;
 	return skip_samples;
 };
+
+static inline REALTYPE wrapPhase(REALTYPE x)
+{
+	const REALTYPE twoPi = (REALTYPE)(2.0 * c_PI);
+	return x - twoPi * std::floor((x + (REALTYPE)c_PI) / twoPi);
+}
+
+// Phase-coherent resynthesis for Smear < 100%.
+// Uses a phase vocoder with identity phase locking (Laroche & Dolson): spectral peaks get their
+// phase advanced from their measured frequency, and the bins around each peak keep their
+// original phase relation to it. At 1.0x stretch this reproduces the input phases exactly.
+// The Smear amount then adds a random offset of up to +-pi to every bin.
+void Stretch::makeCoherentOutput(int start_pos)
+{
+	const int H = bufsize;          // hop (output) and half window
+	const int N = 2 * bufsize;      // FFT size
+	const REALTYPE twoPiOverN = (REALTYPE)(2.0 * c_PI / N);
+	const REALTYPE* mag = fft->freq.data();   // analysis magnitudes (before spectral modules)
+	const REALTYPE* phi = fft->phase.data();  // analysis phases
+
+	const int64_t frameStart = m_inputCount - 3 * (int64_t)H + start_pos;
+	const int64_t Ha = frameStart - m_prevFrameStart;
+	const bool reset = !m_pvValid || Ha < 0 || Ha > 8 * (int64_t)H;
+
+	// peaks and the region of bins locked to each (regions split at the lowest bin between peaks)
+	int lastPeak = -1, regionStart = 1;
+	for (int i = 1; i < H; ++i)
+	{
+		const bool isPeak = mag[i] > mag[i - 1] && mag[i] >= mag[i + 1];
+		if (!isPeak) continue;
+		if (lastPeak < 0) {
+			for (int k = regionStart; k < i; ++k) m_peakOf[k] = i;
+		} else {
+			int trough = lastPeak;
+			for (int k = lastPeak + 1; k < i; ++k) if (mag[k] < mag[trough]) trough = k;
+			for (int k = lastPeak + 1; k <= trough; ++k) m_peakOf[k] = lastPeak;
+			for (int k = trough + 1; k < i; ++k) m_peakOf[k] = i;
+		}
+		m_peakOf[i] = i;
+		lastPeak = i;
+	}
+	for (int k = (lastPeak < 0 ? 1 : lastPeak + 1); k < H; ++k)
+		m_peakOf[k] = lastPeak < 0 ? k : lastPeak;
+
+	if (reset)
+	{
+		for (int i = 0; i <= H; ++i) {
+			m_synthPhase[i] = phi[i];
+			m_binFreq[i] = twoPiOverN * i;
+		}
+	}
+	else
+	{
+		// new phase for each peak, from its measured frequency (kept from earlier frames when the frame didn't move)
+		for (int i = 1; i < H; ++i)
+		{
+			if (m_peakOf[i] != i) continue;
+			if (Ha > 0) {
+				const REALTYPE omega = twoPiOverN * i;
+				const REALTYPE dev = wrapPhase(phi[i] - m_prevAnaPhase[i] - omega * (REALTYPE)Ha);
+				m_binFreq[i] = omega + dev / (REALTYPE)Ha;
+			}
+			m_outPhase[i] = wrapPhase(m_synthPhase[i] + m_binFreq[i] * (REALTYPE)H);
+		}
+		// lock every bin to its peak
+		for (int i = 1; i < H; ++i)
+		{
+			const int p = m_peakOf[i];
+			m_synthPhase[i] = (p == i) ? m_outPhase[i] : wrapPhase(m_outPhase[p] + phi[i] - phi[p]);
+			if (Ha > 0 && p != i)
+				m_binFreq[i] = m_binFreq[p];
+		}
+	}
+
+	for (int i = 0; i <= H; ++i)
+		m_prevAnaPhase[i] = phi[i];
+	m_prevFrameStart = frameStart;
+	m_pvValid = true;
+
+	// add the smear amount of random phase
+	const REALTYPE s = m_smear;
+	std::uniform_real_distribution<float> dist(-(float)c_PI, (float)c_PI);
+	for (int i = 0; i <= H; ++i)
+		m_outPhase[i] = s > 0.0f ? m_synthPhase[i] + s * dist(m_smearRand) : m_synthPhase[i];
+
+	outfft->freq2smp(m_outPhase.data());
+
+	if (!hasPreviousOutputFrame)
+	{
+		// prime: the overlap partner of the first frame is the first frame itself
+		FloatVectorOperations::copy(old_out_smps.data() + H, outfft->smp.data(), H);
+		hasPreviousOutputFrame = true;
+	}
+
+	// Overlap the previous frame's second half with this frame's first half (they cover the same
+	// input samples) and normalise for the analysis window. Coherent frames add in amplitude,
+	// random-phase frames add in power; blend the two normalisations by the expected coherence,
+	// and match the level of the classic path so changing Smear doesn't jump in loudness.
+	const auto& w = fft->getWindowData();
+	double meanw2 = 0.0;
+	for (int i = 0; i < N; ++i) meanw2 += (double)w[i] * w[i];
+	meanw2 /= N;
+	const REALTYPE rmsw = (REALTYPE)std::sqrt(meanw2);
+	const REALTYPE classicGain = 1.41421356f * rmsw;
+	const REALTYPE sincs = s > 1e-4f ? (REALTYPE)(std::sin(c_PI * s) / (c_PI * s)) : 1.0f;
+	const REALTYPE coherence = sincs * sincs;
+
+	const REALTYPE tmp = (REALTYPE)(c_PI / H);
+	for (int i = 0; i < H; ++i)
+	{
+		const REALTYPE a = 0.5f + 0.5f * std::cos(i * tmp); // 1 -> 0 across the overlap
+		const REALTYPE sum = old_out_smps[H + i] * a + outfft->smp[i] * (1.0f - a);
+		const REALTYPE dCoh = w[H + i] * a + w[i] * (1.0f - a);
+		const REALTYPE dInc = rmsw * std::sqrt(a * a + (1.0f - a) * (1.0f - a));
+		const REALTYPE d = coherence * dCoh + (1.0f - coherence) * dInc;
+		out_buf[i] = sum / std::max(d, 1e-4f) * classicGain;
+	}
+
+	FloatVectorOperations::copy(old_out_smps.data(), outfft->smp.data(), 2 * H);
+}
 
 REALTYPE Stretch::get_stretch_multiplier(REALTYPE /*pos_percents*/){
 	return 1.0;

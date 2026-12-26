@@ -23,6 +23,9 @@ namespace juce
 */
 class StandalonePluginHolder    : private AudioIODeviceCallback,
                                   private Timer
+#if JUCE_WINDOWS
+                                , private ChangeListener
+#endif
 {
 public:
     //==============================================================================
@@ -370,6 +373,9 @@ public:
     {
         if (settings != nullptr && processor != nullptr)
         {
+            if (auto* stretchProcessor = dynamic_cast<PaulstretchpluginAudioProcessor*> (processor.get()))
+                stretchProcessor->saveCurrentFileSlices();
+
             MemoryBlock data;
             processor->getStateInformation (data);
 
@@ -576,15 +582,92 @@ private:
         deviceManager.addMidiInputDeviceCallback ({}, &player);
 
         reloadAudioDeviceState (enableAudioInput, preferredDefaultDeviceName, preferredSetupOptions);
+
+#if JUCE_WINDOWS
+        deviceManager.addChangeListener (this);
+        followWindowsOutput();
+#endif
     }
 
     void shutDownAudioDevices()
     {
+#if JUCE_WINDOWS
+        deviceManager.removeChangeListener (this);
+#endif
         saveAudioDeviceState();
 
         deviceManager.removeMidiInputDeviceCallback ({}, &player);
         deviceManager.removeAudioCallback (this);
     }
+
+#if JUCE_WINDOWS
+    void changeListenerCallback (ChangeBroadcaster*) override
+    {
+        followWindowsOutput();
+    }
+
+    void followWindowsOutput()
+    {
+        auto* stretchProcessor = dynamic_cast<PaulstretchpluginAudioProcessor*> (processor.get());
+        const auto typeName = deviceManager.getCurrentAudioDeviceType();
+        if (stretchProcessor == nullptr || ! stretchProcessor->followsWindowsOutput()
+            || (typeName != "Windows Audio" && typeName != "Windows Audio (Low Latency Mode)"))
+        {
+            lastFailedWindowsOutput.clear();
+            return;
+        }
+
+        auto* type = deviceManager.getCurrentDeviceTypeObject();
+        if (type == nullptr)
+            return;
+        const auto outputs = type->getDeviceNames (false);
+        const int defaultIndex = type->getDefaultDeviceIndex (false);
+        if (! isPositiveAndBelow (defaultIndex, outputs.size()))
+        {
+            lastFailedWindowsOutput.clear();
+            return;
+        }
+
+        auto* current = deviceManager.getCurrentAudioDevice();
+        if (current != nullptr && current->isPlaying() && type->getIndexOfDevice (current, false) == defaultIndex)
+        {
+            lastFailedWindowsOutput.clear();
+            return;
+        }
+
+        const auto output = outputs[defaultIndex];
+        if (output == lastFailedWindowsOutput)
+            return;
+
+        const auto previous = deviceManager.getAudioDeviceSetup();
+        auto next = previous;
+        next.outputDeviceName = output;
+        next.useDefaultOutputChannels = true;
+        next.sampleRate = 0;
+        next.bufferSize = 0;
+
+        if (next.inputDeviceName.isNotEmpty() && ! type->getDeviceNames (true).contains (next.inputDeviceName))
+        {
+            next.inputDeviceName.clear();
+            next.inputChannels.clear();
+        }
+
+        if (current != nullptr && previous.outputDeviceName == output)
+            deviceManager.closeAudioDevice();
+
+        const auto error = deviceManager.setAudioDeviceSetup (next, true);
+        if (error.isNotEmpty())
+        {
+            lastFailedWindowsOutput = output;
+            Logger::writeToLog ("Could not switch to the Windows default audio output: " + error);
+            deviceManager.setAudioDeviceSetup (previous, false);
+        }
+        else
+            lastFailedWindowsOutput.clear();
+    }
+
+    String lastFailedWindowsOutput;
+#endif
 
     void timerCallback() override
     {
@@ -641,7 +724,7 @@ public:
                             bool autoOpenMidiDevices = false
                            #endif
                             )
-        : DocumentWindow (title, backgroundColour, DocumentWindow::minimiseButton | DocumentWindow::closeButton),
+        : DocumentWindow (title, backgroundColour, DocumentWindow::allButtons), // minimise, maximise, close
           optionsButton ("Options")
     {
         
@@ -649,7 +732,7 @@ public:
        #if JUCE_IOS || JUCE_ANDROID
         setTitleBarHeight (0);
        #else
-        setTitleBarButtonsRequired (DocumentWindow::minimiseButton | DocumentWindow::closeButton, false);
+        setTitleBarButtonsRequired (DocumentWindow::allButtons, false); // maximise is allowed too
 
         Component::addAndMakeVisible (optionsButton);
         optionsButton.addListener (this);

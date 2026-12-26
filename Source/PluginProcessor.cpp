@@ -167,7 +167,7 @@ m_bufferingthread("pspluginprebufferthread"), m_is_stand_alone_offline(is_stand_
 	addParameter(make_floatpar("mainvolume0", "Main volume", -24.0, 12.0, -3.0, 0.1, 1.0)); 
 	addParameter(make_floatpar("stretchamount0", "Stretch amount", 0.1, 1024.0, 2.0, 0.1, 0.25)); 
 	addParameter(make_floatpar("fftsize0", "FFT size", 0.0, 1.0, 0.7, 0.01, 1.0));
-	addParameter(make_floatpar("pitchshift0", "Pitch shift", -24.0f, 24.0f, 0.0f, 0.1,1.0)); // 3
+	addParameter(make_floatpar("pitchshift0", "Pitch shift", -36.0f, 36.0f, 0.0f, 0.1,1.0)); // 3, +-3 octaves
 	addParameter(make_floatpar("freqshift0", "Frequency shift", -1000.0f, 1000.0f, 0.0f, 1.0, 1.0)); // 4
 	addParameter(make_floatpar("playrange_start0", "Sound start", 0.0f, 1.0f, 0.0f, 0.0001,1.0)); // 5
 	addParameter(make_floatpar("playrange_end0", "Sound end", 0.0f, 1.0f, 1.0f, 0.0001,1.0)); // 6
@@ -211,7 +211,7 @@ m_bufferingthread("pspluginprebufferthread"), m_is_stand_alone_offline(is_stand_
 	addParameter(m_outchansparam); // 27
 	addParameter(new AudioParameterBool("pause_enabled0", "Pause", true)); // 28
 	addParameter(new AudioParameterFloat("maxcapturelen_0", "Max capture length", 1.0f, 120.0f, 10.0f)); // 29
-	addParameter(new AudioParameterBool("passthrough0", "Pass input through", false)); // 30
+	addParameter(new AudioParameterBool("passthrough0", "Monitor input", false)); // 30
 	addParameter(new AudioParameterBool("markdirty0", "Internal (don't use)", false)); // 31
 	m_inchansparam = new AudioParameterInt("numinchans0", "Num ins", 1, 32, 2); // 32
 	addParameter(m_inchansparam); // 32
@@ -281,7 +281,12 @@ m_bufferingthread("pspluginprebufferthread"), m_is_stand_alone_offline(is_stand_
     addParameter(new AudioParameterFloat("binauralbeatsfreq", "Binaural Beats Freq",
                                          NormalisableRange<float>(0.05f, 50.0f, 0.0f, 0.25f), 4.0f)); // 65
     addParameter(new AudioParameterChoice  ("binauralbeatsmode", "BinauralBeats Mode", { "Left-Right", "Right-Left", "Symmetric" }, 0)); // 66
-
+	addParameter(new AudioParameterBool("peak_limiter", "Peak limiter", true));
+	addParameter(make_floatpar("dry_wet_mix", "Dry / Wet", 0.0, 100.0, 100.0, 1.0, 1.0));
+	addParameter(make_floatpar("smear0", "Smear", 0.0, 100.0, 100.0, 1.0, 1.0)); // 69, 100 = classic PaulStretch
+	addParameter(new AudioParameterBool("normalize_source", "Normalize source", false)); // 70
+	addParameter(new AudioParameterBool("reverse_play", "Reverse", false)); // 71
+	addParameter(make_floatpar("filter_tame_amount", "Tame resonances", 0.0, 100.0, 0.0, 1.0, 1.0)); // 72, percent
     m_bbpar.free_edit.extreme_y.set_min(0.05f);
     m_bbpar.free_edit.extreme_y.set_max(50.0f);
 
@@ -348,9 +353,10 @@ void PaulstretchpluginAudioProcessor::setPreBufferAmount(int x)
         //Logger::writeToLog("Switching to use " + String(m_cur_num_out_chans) + " out channels");
         String err;
         setFFTSize(*getFloatParameter(cpi_fftsize), true);
-        startplay({ *getFloatParameter(cpi_soundstart),*getFloatParameter(cpi_soundend) },
+        const double playbackPosition = getPlaybackPosition(m_playback_position, 1.0);
+        startplay(getLivePlayRange(),
                   m_cur_num_out_chans, m_curmaxblocksize, err);
-        m_stretch_source->seekPercent(m_stretch_source->getLastSourcePositionPercent());
+        seekPlayback(playbackPosition);
 
 		m_prebuffering_inited = true;
 	}
@@ -361,6 +367,29 @@ int PaulstretchpluginAudioProcessor::getPreBufferAmount()
 	if (m_use_backgroundbuffering == false)
 		return -1;
 	return m_prebuffer_amount;
+}
+
+static String encodeRegions(const std::vector<Range<double>>& regions)
+{
+	StringArray strings;
+	for (const auto& region : regions)
+		strings.add(String(region.getStart(), 8) + " " + String(region.getEnd(), 8));
+	return strings.joinIntoString(";");
+}
+
+static std::vector<Range<double>> decodeRegions(const String& value)
+{
+	std::vector<Range<double>> regions;
+	for (const auto& entry : StringArray::fromTokens(value, ";", ""))
+	{
+		const auto ends = StringArray::fromTokens(entry, " ", "");
+		if (ends.size() != 2)
+			continue;
+		const double start = ends[0].getDoubleValue(), end = ends[1].getDoubleValue();
+		if (start >= 0.0 && end <= 1.0 && end > start)
+			regions.emplace_back(start, end);
+	}
+	return regions;
 }
 
 ValueTree PaulstretchpluginAudioProcessor::getStateTree(bool ignoreoptions, bool ignorefile)
@@ -403,6 +432,7 @@ ValueTree PaulstretchpluginAudioProcessor::getStateTree(bool ignoreoptions, bool
 	}
 	storeToTreeProperties(paramtree, nullptr, "tabaindex", m_cur_tab_index);
 	storeToTreeProperties(paramtree, nullptr, "waveviewrange", m_wave_view_range);
+	paramtree.setProperty("regions", encodeRegions(getRegions()), nullptr);
     ValueTree freefilterstate = m_free_filter_envelope->saveState(Identifier("freefilter_envelope"));
     paramtree.addChild(freefilterstate, -1, nullptr);
 
@@ -410,6 +440,7 @@ ValueTree PaulstretchpluginAudioProcessor::getStateTree(bool ignoreoptions, bool
     storeToTreeProperties(paramtree, nullptr, "pluginheight", mPluginWindowHeight);
     storeToTreeProperties(paramtree, nullptr, "jumpsliders", m_use_jumpsliders);
     storeToTreeProperties(paramtree, nullptr, "restoreplaystate", m_restore_playstate);
+    storeToTreeProperties(paramtree, nullptr, "allowtinyfft", m_allow_tiny_fft);
     storeToTreeProperties(paramtree, nullptr, "autofinishrecord", m_auto_finish_record);
 
     paramtree.setProperty("defRecordDir", m_defaultRecordDir, nullptr);
@@ -425,12 +456,15 @@ void PaulstretchpluginAudioProcessor::setStateFromTree(ValueTree tree)
 	if (tree.isValid())
 	{
         bool origpaused =  getBoolParameter(cpi_pause_enabled)->get();
+		String fileToRestore;
 
 		{
 			ScopedLock locker(m_cs);
             ValueTree freefilterstate = tree.getChildWithName("freefilter_envelope");
             m_free_filter_envelope->restoreState(freefilterstate);
             m_load_file_with_state = tree.getProperty("loadfilewithstate", true);
+			if (m_load_file_with_state)
+				fileToRestore = tree.getProperty("importedfile").toString();
 			getFromTreeProperties(tree, "playwhenhostrunning", m_play_when_host_plays, 
 				"capturewhenhostrunning", m_capture_when_host_plays,"mutewhilecapturing",m_mute_while_capturing,
 				"savecapturedaudio",m_save_captured_audio, "muteprocwhilecapturing",m_mute_processed_while_capturing);
@@ -439,6 +473,7 @@ void PaulstretchpluginAudioProcessor::setStateFromTree(ValueTree tree)
             getFromTreeProperties(tree, "pluginheight", mPluginWindowHeight);
             getFromTreeProperties(tree, "jumpsliders", m_use_jumpsliders);
             getFromTreeProperties(tree, "restoreplaystate", m_restore_playstate);
+            getFromTreeProperties(tree, "allowtinyfft", m_allow_tiny_fft);
             getFromTreeProperties(tree, "autofinishrecord", m_auto_finish_record);
 
 			if (tree.hasProperty("numspectralstagesb"))
@@ -457,7 +492,16 @@ void PaulstretchpluginAudioProcessor::setStateFromTree(ValueTree tree)
 				}
 			}
 			getFromTreeProperties(tree, "waveviewrange", m_wave_view_range);
-			getFromTreeProperties(tree, getParameters());
+			if (fileToRestore.isEmpty())
+				getFromTreeProperties(tree, getParameters());
+			else
+			{
+				// Keep the outgoing file's selection intact until the incoming file opens.
+				auto parameters = getParameters();
+				parameters.removeFirstMatchingValue(getFloatParameter(cpi_soundstart));
+				parameters.removeFirstMatchingValue(getFloatParameter(cpi_soundend));
+				getFromTreeProperties(tree, parameters);
+			}
 
 #if !(JUCE_IOS || JUCE_ANDROID)
             setDefaultRecordingDirectory(tree.getProperty("defRecordDir", m_defaultRecordDir));
@@ -477,35 +521,38 @@ void PaulstretchpluginAudioProcessor::setStateFromTree(ValueTree tree)
             *(getBoolParameter(cpi_pause_enabled)) = origpaused;
         }
 
-		if (m_load_file_with_state == true)
+		auto regions = decodeRegions(tree.getProperty("regions").toString());
+		if (fileToRestore.isNotEmpty())
 		{
-            String fn = tree.getProperty("importedfile");
-			if (fn.isNotEmpty())
-			{
-                URL url(fn);
+            URL url(fileToRestore);
 
-                if (!url.isLocalFile()) {
-                    // reconstruct just in case imported file string was not a URL
-                    url = URL(File(fn));
-                }
+            if (!url.isLocalFile()) {
+                // reconstruct just in case imported file string was not a URL
+                url = URL(File(fileToRestore));
+            }
 
 #if JUCE_IOS
-                // check for bookmark
-                auto bptr = tree.getPropertyPointer("importedfile_bookmark");
-                if (bptr) {
-                    if (auto * block = bptr->getBinaryData()) {
-                        DBG("Has file bookmark");
-                        void * bookmark = binaryDataToUrlBookmark(block->getData(), block->getSize());
-                        setURLBookmark(url, bookmark);
-                    }
+            // check for bookmark
+            auto bptr = tree.getPropertyPointer("importedfile_bookmark");
+            if (bptr) {
+                if (auto * block = bptr->getBinaryData()) {
+                    DBG("Has file bookmark");
+                    void * bookmark = binaryDataToUrlBookmark(block->getData(), block->getSize());
+                    setURLBookmark(url, bookmark);
                 }
-                else {
-                    DBG("no url bookmark found");
-                }
+            }
+            else {
+                DBG("no url bookmark found");
+            }
 #endif
-                setAudioFile(url);
-			}
+			const auto* startParam = getFloatParameter(cpi_soundstart);
+			const auto* endParam = getFloatParameter(cpi_soundend);
+			const double start = tree.getProperty(startParam->paramID, 0.0);
+			const double end = tree.getProperty(endParam->paramID, 1.0);
+			loadAudioFile(url, FileSlices { Range<double>::between(start, end), std::move(regions) });
 		}
+		else
+			setRegions(std::move(regions));
 		m_state_dirty = true;
 	}
 }
@@ -585,14 +632,23 @@ void PaulstretchpluginAudioProcessor::parameterGestureChanged(int parameterIndex
 {
 }
 
+int PaulstretchpluginAudioProcessor::getFFTSizeForParameter(float size) const
+{
+    int fftsize = 0;
+    if (m_prebuffer_amount == 5)
+        fftsize = pow(2, 7.0 + size * 14.5);
+    else fftsize = pow(2, 7.0 + size * 10.0); // chicken out from allowing huge FFT sizes if not enough prebuffering
+    // protection against the gritty buzz of very small windows (can be turned off in Settings)
+    if (!m_allow_tiny_fft)
+        fftsize = jmax(fftsize, 2048);
+    return optimizebufsize(fftsize);
+}
+
 void PaulstretchpluginAudioProcessor::setFFTSize(float size, bool force)
 {
     if (fabsf(m_last_fftsizeparamval - size) > 0.00001f || force) {
 
-        if (m_prebuffer_amount == 5)
-            m_fft_size_to_use = pow(2, 7.0 + size * 14.5);
-        else m_fft_size_to_use = pow(2, 7.0 + size * 10.0); // chicken out from allowing huge FFT sizes if not enough prebuffering
-        int optim = optimizebufsize(m_fft_size_to_use);
+        int optim = getFFTSizeForParameter(size);
         m_fft_size_to_use = optim;
         m_stretch_source->setFFTSize(optim, force);
 
@@ -621,12 +677,153 @@ void PaulstretchpluginAudioProcessor::startplay(Range<double> playrange, int num
     }
 	m_stretch_source->setNumOutChannels(numoutchans);
 	m_stretch_source->setFFTSize(m_fft_size_to_use, true);
+	m_stretch_source->setRate(getFloatParameter(cpi_stretchamount)->get());
+	m_stretch_source->setPreviewDry(getBoolParameter(cpi_bypass_stretch)->get());
+	m_stretch_source->setDryPlayrate(getFloatParameter(cpi_dryplayrate)->get());
+	m_stretch_source->setWetMix(0.01f * getFloatParameter(cpi_dry_wet)->get());
+	m_stretch_source->setLoopXFadeLength(getFloatParameter(cpi_loopxfadelen)->get());
+	m_stretch_source->setMainVolume(getFloatParameter(cpi_main_volume)->get() + getSourceNormalizeGainDb());
+	m_stretch_source->setFreezing(getBoolParameter(cpi_freeze)->get());
 	m_stretch_source->setProcessParameters(&m_ppar, &m_bbpar);
 	m_stretch_source->m_prebuffersize = bufamt;
 	
 	m_last_outpos_pos = 0.0;
 	m_last_in_pos = playrange.getStart()*m_stretch_source->getInfileLengthSeconds();
+	const bool readAhead = m_use_backgroundbuffering && !isNonRealtime();
+	if (readAhead)
+		m_stretch_source->setPaused(false);
+	m_buffering_source->setReadAheadEnabled(readAhead);
+	m_buffered_audio_playing = false;
 	m_buffering_source->prepareToPlay(maxBlockSize, getSampleRateChecked());
+}
+
+void PaulstretchpluginAudioProcessor::seekPlayback(double position)
+{
+	const ScopedLock lock(m_cs);
+	const auto seek = [&] { m_stretch_source->seekPercent(position); };
+	if (m_buffering_source)
+		m_buffering_source->resetSource(seek);
+	else
+		seek();
+	resetPlaybackPosition(position);
+}
+
+void PaulstretchpluginAudioProcessor::setPlayRangeAndSeek(Range<double> range, double position)
+{
+	// these notify the host, so do it before taking the lock
+	*getFloatParameter(cpi_soundstart) = (float)range.getStart();
+	*getFloatParameter(cpi_soundend) = (float)range.getEnd();
+	m_play_outside = false;
+	// reads the values back, so this is exactly the range processBlock() will compare against
+	applyPlayRangeAndSeek(getLivePlayRange(), position);
+}
+
+void PaulstretchpluginAudioProcessor::playOutsideSelection(double position)
+{
+	m_play_outside_start = getFloatParameter(cpi_soundstart)->get();
+	m_play_outside_end = getFloatParameter(cpi_soundend)->get();
+	m_play_outside = true;
+	applyPlayRangeAndSeek(getLivePlayRange(), position);
+}
+
+Range<double> PaulstretchpluginAudioProcessor::getLivePlayRange()
+{
+	const float start = getFloatParameter(cpi_soundstart)->get();
+	const float end = getFloatParameter(cpi_soundend)->get();
+	if (m_play_outside)
+	{
+		if (start == m_play_outside_start && end == m_play_outside_end)
+			return { 0.0, 1.0 };
+		m_play_outside = false; // the selection was changed: back to playing it
+	}
+	double t0 = start, t1 = end;
+	sanitizeTimeRange(t0, t1);
+	return { t0, t1 };
+}
+
+void PaulstretchpluginAudioProcessor::applyPlayRangeAndSeek(Range<double> range, double position)
+{
+	const ScopedLock lock(m_cs);
+	position = jlimit(range.getStart(), range.getEnd(), position);
+	const auto change = [&] { m_stretch_source->setPlayRangeAndSeek(range, position); };
+	if (m_buffering_source)
+		m_buffering_source->resetSource(change);
+	else
+		change();
+	resetPlaybackPosition(position);
+}
+
+void PaulstretchpluginAudioProcessor::resetPlaybackPosition(double position)
+{
+	m_playback_position = {};
+	m_playback_position.position = position;
+	m_dry_playback_position = m_playback_position;
+	m_buffered_audio_playing = false;
+}
+
+double PaulstretchpluginAudioProcessor::getPlaybackPosition(const PlaybackPosition& clock, double blockProgress)
+{
+	if (clock.reverse)
+	{
+		// moving backwards; looping wraps from the range start to its end
+		const double position = clock.position - clock.advance * blockProgress;
+		const double loopLength = clock.end - clock.start;
+		if (position > clock.start || !clock.looping || loopLength <= 0.0)
+			return jmax(position, clock.start);
+		return clock.end - std::fmod(clock.start - position, loopLength);
+	}
+	const double position = clock.position + clock.advance * blockProgress;
+	const double loopLength = clock.end - clock.loopStart;
+	if (position < clock.end || !clock.looping || loopLength <= 0.0)
+		return jmin(position, clock.end);
+	return clock.loopStart + std::fmod(position - clock.end, loopLength);
+}
+
+std::optional<double> PaulstretchpluginAudioProcessor::tryGetPlaybackPosition(double now) const
+{
+	const ScopedTryLock lock(m_cs);
+	if (!lock.isLocked())
+		return std::nullopt;
+	const auto& parameters = getParameters();
+	const bool dryMixOnly = parameters[cpi_dry_wet]->getValue() == 0.0f
+		&& parameters[cpi_bypass_stretch]->getValue() < 0.5f;
+	const auto& clock = dryMixOnly ? m_dry_playback_position : m_playback_position;
+	const double progress = clock.durationMs > 0.0
+		? jlimit(0.0, 1.0, (now - clock.startedMs) / clock.durationMs) : 1.0;
+	return getPlaybackPosition(clock, progress);
+}
+
+void PaulstretchpluginAudioProcessor::advancePlaybackPosition(int frames, double sampleRate, Range<double> range)
+{
+	const double inputLength = m_stretch_source->getInfileLengthSeconds();
+	if (frames <= 0 || sampleRate <= 0.0 || inputLength <= 0.0)
+		return;
+
+	const bool dry = getBoolParameter(cpi_bypass_stretch)->get();
+	const double dryRate = getFloatParameter(cpi_dryplayrate)->get();
+	const double wetRate = getBoolParameter(cpi_freeze)->get() ? 0.0 : 1.0 / getFloatParameter(cpi_stretchamount)->get();
+	const bool looping = getBoolParameter(cpi_looping_enabled)->get();
+	const bool reverse = getBoolParameter(cpi_reverse)->get();
+	const double startedMs = Time::getMillisecondCounterHiRes();
+	const double durationMs = 1000.0 * frames / sampleRate;
+	const double crossfade = getFloatParameter(cpi_loopxfadelen)->get() / inputLength;
+	const double loopStart = range.getStart() + (crossfade < range.getLength() ? crossfade : 0.0);
+	const auto advance = [&](PlaybackPosition& clock, double rate) {
+		clock.position = jlimit(range.getStart(), range.getEnd(), getPlaybackPosition(clock, 1.0));
+		clock.durationMs = durationMs;
+		clock.startedMs = startedMs;
+		clock.advance = frames * rate / (sampleRate * inputLength);
+		clock.end = range.getEnd();
+		clock.looping = looping;
+		clock.loopStart = loopStart;
+		clock.start = range.getStart();
+		clock.reverse = reverse;
+	};
+	advance(m_playback_position, dry ? dryRate : wetRate);
+	if (dry)
+		m_dry_playback_position = m_playback_position;
+	else
+		advance(m_dry_playback_position, dryRate);
 }
 
 void PaulstretchpluginAudioProcessor::setParameters(const std::vector<double>& pars)
@@ -642,6 +839,7 @@ void PaulstretchpluginAudioProcessor::setParameters(const std::vector<double>& p
 void PaulstretchpluginAudioProcessor::updateStretchParametersFromPluginParameters(ProcessParameters & pars, BinauralBeatsParameters & bbpar)
 {
 	pars.pitch_shift.cents = *getFloatParameter(cpi_pitchshift) * 100.0;
+	pars.smear = 0.01f * *getFloatParameter(cpi_smear);
 	pars.freq_shift.Hz = *getFloatParameter(cpi_frequencyshift);
 
 	pars.spread.bandwidth = *getFloatParameter(cpi_spreadamount);
@@ -674,6 +872,7 @@ void PaulstretchpluginAudioProcessor::updateStretchParametersFromPluginParameter
 
 	pars.filter.low = *getFloatParameter(cpi_filter_low);
 	pars.filter.high = *getFloatParameter(cpi_filter_high);
+	pars.filter.tame = 0.01f * getFloatParameter(cpi_filter_tame)->get();
 
 	pars.tonal_vs_noise.bandwidth = *getFloatParameter(cpi_tonalvsnoisebw);
 	pars.tonal_vs_noise.preserve = *getFloatParameter(cpi_tonalvsnoisepreserve);
@@ -760,15 +959,139 @@ void PaulstretchpluginAudioProcessor::saveCaptureBuffer()
 	m_threadpool->addJob(task);
 }
 
+bool PaulstretchpluginAudioProcessor::normalizeRenderedFile(const File& source, const File& dest, float peak, int bitdepth, bool clip)
+{
+    // second pass of a normalized render: read the float temp file, scale to -1 dBFS peak, write the final file
+    if (peak <= 1.0e-9f)
+        return source.copyFileTo(dest); // silence: nothing to scale
+    const float gain = Decibels::decibelsToGain(-1.0f) / peak;
+
+    WavAudioFormat wavformat;
+    std::unique_ptr<AudioFormatReader> reader(wavformat.createReaderFor(source.createInputStream().release(), true));
+    if (reader == nullptr)
+        return false;
+    auto outstream = dest.createOutputStream();
+    if (outstream == nullptr)
+        return false;
+    std::unique_ptr<AudioFormatWriter> writer(wavformat.createWriterFor(outstream.get(), reader->sampleRate,
+        reader->numChannels, bitdepth, StringPairArray(), 0));
+    if (writer == nullptr)
+        return false;
+    outstream.release(); // the writer owns it now
+
+    const int chunk = 65536;
+    AudioBuffer<float> buf((int)reader->numChannels, chunk);
+    for (int64 pos = 0; pos < reader->lengthInSamples; pos += chunk)
+    {
+        if (m_offline_render_cancel_requested)
+            return false;
+        const int n = (int)jmin<int64>(chunk, reader->lengthInSamples - pos);
+        reader->read(&buf, 0, n, pos, true, true);
+        buf.applyGain(0, n, gain);
+        if (clip)
+            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                FloatVectorOperations::clip(buf.getWritePointer(ch), buf.getReadPointer(ch), -1.0f, 1.0f, n);
+        writer->writeFromAudioSampleBuffer(buf, 0, n);
+        m_offline_render_state = 90 + (int)(10.0 * (double)(pos + n) / (double)reader->lengthInSamples);
+    }
+    return true;
+}
+
+std::vector<Range<double>> PaulstretchpluginAudioProcessor::getRegions() const
+{
+	const ScopedLock lock(m_regions_lock);
+	return m_regions;
+}
+
+void PaulstretchpluginAudioProcessor::setRegions(std::vector<Range<double>> regions)
+{
+	const ScopedLock lock(m_regions_lock);
+	m_regions = std::move(regions);
+}
+
+std::vector<Range<double>> PaulstretchpluginAudioProcessor::getAllRegions()
+{
+	auto regions = getRegions();
+	const auto active = getTimeSelection();
+	if (active.getStart() > 1.0e-6 || active.getEnd() < 1.0 - 1.0e-6)
+		regions.push_back(active);
+	std::sort(regions.begin(), regions.end(), [](const Range<double>& a, const Range<double>& b) {
+		return a.getStart() != b.getStart() ? a.getStart() < b.getStart() : a.getEnd() < b.getEnd(); });
+	return regions;
+}
+
+struct PaulstretchpluginAudioProcessor::RenderBatch
+{
+	OfflineRenderParams pars;
+	std::vector<RegionFile> regions;
+	size_t next = 0;
+};
+
+void PaulstretchpluginAudioProcessor::renderRegions(OfflineRenderParams renderpars, std::vector<RegionFile> regions)
+{
+	// take everything that could change while the batch runs
+	renderpars.state = getStateTree(false, false);
+	if (m_using_memory_buffer)
+		renderpars.capturedAudio = std::make_shared<AudioBuffer<float>>(m_recbuffer);
+	renderpars.sourcePeak = m_source_peak->peak.load();
+	m_render_batch_count = (int)regions.size();
+	renderNextRegion(std::make_shared<RenderBatch>(RenderBatch{ renderpars, std::move(regions) }));
+}
+
+File PaulstretchpluginAudioProcessor::getRegionOutputFile(const File& base, int number, int count)
+{
+	const auto digits = String(number).paddedLeft('0', String(count).length());
+	return base.getSiblingFile(base.getFileNameWithoutExtension() + "_" + digits + base.getFileExtension());
+}
+
+void PaulstretchpluginAudioProcessor::renderNextRegion(std::shared_ptr<RenderBatch> batch)
+{
+	if (batch->next >= batch->regions.size())
+	{
+		m_render_batch_count = 0;
+		return;
+	}
+	auto pars = batch->pars;
+	const auto& region = batch->regions[batch->next++];
+	pars.range = region.first;
+	pars.outputfile = region.second;
+	m_render_batch_index = (int)batch->next;
+	pars.completionHandler = [this, batch, alive = std::weak_ptr<bool>(m_alive_token)](bool ok, File file)
+	{
+		// called on the render thread; the next render has to be set up on the message thread
+		MessageManager::callAsync([this, batch, alive, ok, file]()
+		{
+			if (alive.expired())
+				return;
+			if (batch->pars.completionHandler)
+				batch->pars.completionHandler(ok, file);
+			if (ok && !m_offline_render_cancel_requested)
+				renderNextRegion(batch);
+			else
+				m_render_batch_count = 0;
+		});
+	};
+	offlineRender(pars);
+}
+
 String PaulstretchpluginAudioProcessor::offlineRender(OfflineRenderParams renderpars)
 {
 	File outputfiletouse = renderpars.outputfile.getNonexistentSibling();
-	ValueTree state{ getStateTree(false, false) };
+	const bool useSnapshot = renderpars.state.isValid();
+	ValueTree state{ useSnapshot ? renderpars.state.createCopy() : getStateTree(false, false) };
     // override this to always load file with state if possible
     state.setProperty("loadfilewithstate", true, nullptr);
 	auto processor = std::make_shared<PaulstretchpluginAudioProcessor>(true);
 	processor->setNonRealtime(true);
 	processor->setStateFromTree(state);
+	// use this processor's measured source peak (the copy's own scan would finish too late)
+	++processor->m_source_peak->generation;
+	processor->m_source_peak->peak = useSnapshot ? renderpars.sourcePeak : m_source_peak->peak.load();
+	if (renderpars.range)
+	{
+		*processor->getFloatParameter(cpi_soundstart) = (float)renderpars.range->getStart();
+		*processor->getFloatParameter(cpi_soundend) = (float)renderpars.range->getEnd();
+	}
 
     double outsr{ renderpars.outsr };
     if (outsr < 10.0) {
@@ -792,16 +1115,19 @@ String PaulstretchpluginAudioProcessor::offlineRender(OfflineRenderParams render
 
     *(processor->getBoolParameter(cpi_pause_enabled)) = false;
 
-    if (m_using_memory_buffer) {
+    if (useSnapshot ? renderpars.capturedAudio != nullptr : m_using_memory_buffer) {
         // copy it from the original
-        processor->m_recbuffer.makeCopyOf(m_recbuffer);
+        processor->m_recbuffer.makeCopyOf(useSnapshot ? *renderpars.capturedAudio : m_recbuffer);
         processor->m_using_memory_buffer = true;
     }
+    renderpars.state = {}; // not needed on the render thread
+    renderpars.capturedAudio = nullptr;
 
-	sc->setMainVolume(*processor->getFloatParameter(cpi_main_volume));
+	sc->setMainVolume(*processor->getFloatParameter(cpi_main_volume) + processor->getSourceNormalizeGainDb());
 	sc->setRate(*processor->getFloatParameter(cpi_stretchamount));
     sc->setPreviewDry(*processor->getBoolParameter(cpi_bypass_stretch));
 	sc->setDryPlayrate(*processor->getFloatParameter(cpi_dryplayrate));
+	sc->setReversePlay(processor->getBoolParameter(cpi_reverse)->get());
     sc->setPaused(false);
 
 	processor->setFFTSize(*processor->getFloatParameter(cpi_fftsize), true);
@@ -823,8 +1149,6 @@ String PaulstretchpluginAudioProcessor::offlineRender(OfflineRenderParams render
 	auto rendertask = [sc,processor,outputfiletouse, renderpars,blocksize,numoutchans, outsr,this]()
 	{
 		WavAudioFormat wavformat;
-		auto outstream = outputfiletouse.createOutputStream();
-		jassert(outstream != nullptr);
 		int oformattouse{ 16 };
 		bool clipoutput{ false };
 		if (renderpars.outputformat == 1)
@@ -836,8 +1160,15 @@ String PaulstretchpluginAudioProcessor::offlineRender(OfflineRenderParams render
 			oformattouse = 32;
 			clipoutput = true;
 		}
+		// when normalizing, render at full float precision into a temp file first, then rescale into the real file
+		const File renderfile = renderpars.normalize
+			? outputfiletouse.getSiblingFile(outputfiletouse.getFileNameWithoutExtension() + "_render.tmp.wav").getNonexistentSibling()
+			: outputfiletouse;
+		auto outstream = renderfile.createOutputStream();
+		jassert(outstream != nullptr);
 		auto writer{ unique_from_raw(wavformat.createWriterFor(outstream.get(), outsr, numoutchans,
-			oformattouse, StringPairArray(), 0)) };
+			renderpars.normalize ? 32 : oformattouse, StringPairArray(), 0)) };
+		float peak = 0.0f;
 		if (writer == nullptr)
 		{
 			//delete outstream;
@@ -875,14 +1206,26 @@ String PaulstretchpluginAudioProcessor::offlineRender(OfflineRenderParams render
                     break;
                 processor->processBlock(renderbuffer, dummymidi);
                 int64 framesToWrite = std::min<int64>(blocksize, outlenframes - outcounter);
+                if (renderpars.normalize)
+                    peak = jmax(peak, renderbuffer.getMagnitude(0, (int)framesToWrite));
                 writer->writeFromAudioSampleBuffer(renderbuffer, 0, framesToWrite);
                 outcounter += blocksize;
-                m_offline_render_state = 100.0 / outlenframes * outcounter;
+                m_offline_render_state = (renderpars.normalize ? 90.0 : 100.0) / outlenframes * outcounter;
+            }
+            writer.reset(); // finish the file
+
+            bool ok = true;
+            if (renderpars.normalize)
+            {
+                ok = !m_offline_render_cancel_requested && normalizeRenderedFile(renderfile, outputfiletouse, peak, oformattouse, clipoutput);
+                renderfile.deleteFile();
+                if (!ok)
+                    Logger::writeToLog("Normalize after render failed or was cancelled");
             }
             m_offline_render_state = 200;
 
             if (renderpars.completionHandler) {
-                renderpars.completionHandler(true, outputfiletouse);
+                renderpars.completionHandler(ok, outputfiletouse);
             }
             Logger::writeToLog("Rendered ok!");
         }
@@ -905,6 +1248,7 @@ void PaulstretchpluginAudioProcessor::prepareToPlay(double sampleRate, int sampl
     ScopedLock locker(m_cs);
 	m_adsr.setSampleRate(sampleRate);
 	m_cur_sr = sampleRate;
+	m_output_limiter.prepare(jmax(2, getTotalNumOutputChannels(), 32), getSampleRateChecked());
 	m_curmaxblocksize = samplesPerBlock;
 	m_input_buffer.setSize(getTotalNumInputChannels(), samplesPerBlock);
 	setParameter(cpi_rewind, 0.0f);
@@ -916,9 +1260,7 @@ void PaulstretchpluginAudioProcessor::prepareToPlay(double sampleRate, int sampl
 	{
 		int len = jlimit(100,m_recbuffer.getNumSamples(), 
 			int(getSampleRateChecked()*(*getFloatParameter(cpi_max_capture_len))));
-		m_stretch_source->setAudioBufferAsInputSource(&m_recbuffer, 
-			getSampleRateChecked(), 
-			len);
+		useCapturedAudio(len);
 		//m_thumb->reset(m_recbuffer.getNumChannels(), sampleRate, len);
 	}
 	if (m_prebuffering_inited == false)
@@ -927,7 +1269,7 @@ void PaulstretchpluginAudioProcessor::prepareToPlay(double sampleRate, int sampl
 		m_stretch_source->setProcessParameters(&m_ppar, &m_bbpar);
 		m_stretch_source->setFFTWindowingType(1);
 		String err;
-		startplay({ *getFloatParameter(cpi_soundstart),*getFloatParameter(cpi_soundend) },
+		startplay(getLivePlayRange(),
 		numoutchans, samplesPerBlock, err);
 		m_cur_num_out_chans = numoutchans;
 		m_prebuffering_inited = true;
@@ -1020,9 +1362,8 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioBuffer<double>& buffer,
 }
 */
 
-void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, MidiBuffer& midiMessages)
+bool PaulstretchpluginAudioProcessor::processAudio(AudioSampleBuffer& buffer, MidiBuffer& midiMessages)
 {
-	ScopedLock locker(m_cs);
 	const int totalNumInputChannels = getTotalNumInputChannels();
 	const int totalNumOutputChannels = getTotalNumOutputChannels();
     bool passthruEnabled = getParameter(cpi_passthrough) > 0.5f;
@@ -1099,18 +1440,18 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 	if (m_previewcomponent != nullptr)
 	{
 		m_previewcomponent->processBlock(getSampleRate(), buffer);
-		return;
+		return false;
 	}
 
     if (m_prebuffering_inited == false)
-		return;
+		return false;
 
     if (m_is_recording == true || recfade != 0.0f)
 	{
         if (m_playposinfo.isPlaying == false && m_capture_when_host_plays == true && !m_standalone) {
             if (!m_is_recording)
                 m_is_recording_finished = true;
-			return;
+			return false;
         }
 
 		int recbuflenframes = m_max_reclen * getSampleRate();
@@ -1140,14 +1481,13 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
         }
 
         if (m_mute_processed_while_capturing == true)
-            return;
+            return false;
 	}
 	jassert(m_buffering_source != nullptr);
 	jassert(m_bufferingthread.isThreadRunning());
-	double t0 = *getFloatParameter(cpi_soundstart);
-	double t1 = *getFloatParameter(cpi_soundend);
-	sanitizeTimeRange(t0, t1);
-	m_stretch_source->setPlayRange({ t0,t1 });
+	const auto livePlayRange = getLivePlayRange();
+	const double t0 = livePlayRange.getStart(), t1 = livePlayRange.getEnd();
+	m_stretch_source->setPlayRange(livePlayRange);
 
     float fadeproc = 0.0f;
 
@@ -1156,7 +1496,11 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
         if (m_play_when_host_plays) {
             // should we even do this ever?
             if (seektostart)
-                m_stretch_source->seekPercent(*getFloatParameter(cpi_soundstart));
+            {
+                m_play_outside = false;
+                const auto range = getLivePlayRange();
+                applyPlayRangeAndSeek(range, range.getStart());
+            }
             fadeproc = 1.0f; // fadein
         }
 		m_last_host_playing = true;
@@ -1170,7 +1514,7 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 	}
 
     if (m_play_when_host_plays == true && m_playposinfo.isPlaying == false && !m_standalone && fadeproc == 0.0f)
-		return;
+		return false;
 
 	m_free_filter_envelope->m_transform_x_shift = *getFloatParameter(cpi_freefilter_shiftx);
 	m_free_filter_envelope->m_transform_y_shift = *getFloatParameter(cpi_freefilter_shifty);
@@ -1184,24 +1528,38 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 
 	//m_stretch_source->setSpectralModulesEnabled(m_sm_enab_pars);
 
-	if (m_stretch_source->isLoopEnabled() != *getBoolParameter(cpi_looping_enabled))
-		m_stretch_source->setLoopingEnabled(*getBoolParameter(cpi_looping_enabled));
+	const bool looping = getBoolParameter(cpi_looping_enabled)->get();
+	if (m_stretch_source->isLoopEnabled() != looping)
+	{
+		if (looping)
+		{
+			m_buffering_source->resetSource([&] { m_stretch_source->setLoopingEnabled(true); });
+			resetPlaybackPosition(m_stretch_source->getLastSeekPos());
+		}
+		else
+			m_stretch_source->setLoopingEnabled(false);
+	}
 	bool rew = getParameter(cpi_rewind) > 0.0f;
 	if (rew != m_lastrewind)
 	{
 		if (rew == true)
 		{
 			setParameter(cpi_rewind, 0.0f);
-			m_stretch_source->seekPercent(m_stretch_source->getPlayRange().getStart());
+			// rewind to where playback begins: the range start, or its end when playing in reverse
+			m_play_outside = false; // back to the selection
+			const auto range = getLivePlayRange();
+			applyPlayRangeAndSeek(range, getBoolParameter(cpi_reverse)->get() ? jmax(range.getStart(), range.getEnd() - 1.0e-6) : range.getStart());
 		}
 		m_lastrewind = rew;
 	}
 
-	m_stretch_source->setMainVolume(*getFloatParameter(cpi_main_volume));
+	m_stretch_source->setMainVolume(*getFloatParameter(cpi_main_volume) + getSourceNormalizeGainDb());
 	m_stretch_source->setRate(*getFloatParameter(cpi_stretchamount));
 	m_stretch_source->setPreviewDry(*getBoolParameter(cpi_bypass_stretch));
 	m_stretch_source->setDryPlayrate(*getFloatParameter(cpi_dryplayrate));
-	setFFTSize(*getFloatParameter(cpi_fftsize));
+	m_stretch_source->setWetMix(0.01f * getFloatParameter(cpi_dry_wet)->get());
+	m_stretch_source->setReversePlay(getBoolParameter(cpi_reverse)->get());
+	setFFTSize(*getFloatParameter(cpi_fftsize), m_fft_refresh_requested.exchange(false));
 	
 	updateStretchParametersFromPluginParameters(m_ppar, m_bbpar);
 
@@ -1211,7 +1569,6 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 	
 	
 	m_stretch_source->setFreezing(*getBoolParameter(cpi_freeze));
-	m_stretch_source->setPaused(*getBoolParameter(cpi_pause_enabled));
 	if (m_midinote_control == true)
 	{
 		MidiBuffer::Iterator midi_it(midiMessages);
@@ -1244,13 +1601,39 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 	
 	m_stretch_source->setProcessParameters(&m_ppar, &m_bbpar);
 	AudioSourceChannelInfo aif(buffer);
-	if (isNonRealtime() || m_use_backgroundbuffering == false)
+	const bool paused = getBoolParameter(cpi_pause_enabled)->get();
+	const bool readAhead = m_use_backgroundbuffering && !isNonRealtime();
+	if (readAhead != m_buffering_source->isReadAheadEnabled())
 	{
+		if (readAhead)
+			m_stretch_source->setPaused(false);
+		m_buffering_source->setReadAheadEnabled(readAhead);
+		m_buffered_audio_playing = false;
+	}
+
+	if (!readAhead)
+	{
+		m_stretch_source->setPaused(paused);
 		m_stretch_source->getNextAudioBlock(aif);
+		if (!paused)
+			advancePlaybackPosition(aif.numSamples, srtemp, {t0, t1});
 	}
 	else
 	{
-		m_buffering_source->getNextAudioBlock(aif);
+		// Keep the queue primed while paused and apply transport fades at the output.
+		constexpr int fadeSamples = 128;
+		const bool wasPlaying = m_buffered_audio_playing;
+		if (paused)
+			aif.clearActiveBufferRegion();
+		const AudioSourceChannelInfo transportBlock(&buffer, 0, paused ? jmin(fadeSamples, aif.numSamples) : aif.numSamples);
+		const int frames = !paused || wasPlaying ? m_buffering_source->readNextAudioBlock(transportBlock) : 0;
+		if (frames > 0)
+		{
+			if (paused || !wasPlaying)
+				buffer.applyGainRamp(0, jmin(frames, fadeSamples), paused ? 1.0f : 0.0f, paused ? 0.0f : 1.0f);
+			advancePlaybackPosition(frames, srtemp, {t0, t1});
+		}
+		m_buffered_audio_playing = !paused && frames > 0;
 	}
 
     // fade processing if necessary
@@ -1277,6 +1660,13 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 		}
     }
 
+	return true;
+}
+
+void PaulstretchpluginAudioProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages)
+{
+	const ScopedLock lock(m_cs);
+	const bool processed = processAudio(buffer, midiMessages);
 	bool abnordetected = false;
 	for (int i = 0; i < buffer.getNumChannels(); ++i)
 	{
@@ -1296,21 +1686,20 @@ void PaulstretchpluginAudioProcessor::processBlock (AudioSampleBuffer& buffer, M
 	}
 	else
 	{
-		if (m_midinote_control == true)
+		if (processed && m_midinote_control)
 		{
 			m_adsr.applyEnvelopeToBuffer(buffer, 0, buffer.getNumSamples());
 		}
 	}
-	/*
-	auto ed = dynamic_cast<PaulstretchpluginAudioProcessorEditor*>(getActiveEditor());
-	if (ed != nullptr)
 	{
-		ed->m_sonogram.addAudioBlock(buffer);
+		// lookahead peak limiter at -1 dBFS; the same gain is applied to all channels (keeps the stereo image)
+		constexpr float ceiling = 0.8912509f; // -1 dBFS sample peak
+		m_output_limiter.process(buffer.getArrayOfWritePointers(), jmin(buffer.getNumChannels(), getTotalNumOutputChannels()),
+			buffer.getNumSamples(), getBoolParameter(cpi_peak_limiter)->get(), ceiling);
 	}
-	*/
 
     // output to file writer if necessary
-    if (m_writingPossible.load()) {
+    if (processed && m_writingPossible.load()) {
         const ScopedTryLock sl (m_writerLock);
         if (sl.isLocked())
         {
@@ -1359,6 +1748,7 @@ void PaulstretchpluginAudioProcessor::setInputRecordingEnabled(bool b)
 	int lenbufframes = getSampleRateChecked()*m_max_reclen;
 	if (b == true)
 	{
+		saveCurrentFileSlices();
 		m_using_memory_buffer = true;
 		m_current_file = URL();
 		int numchans = jmin(getMainBusNumInputChannels(), m_inchansparam->get());
@@ -1388,7 +1778,157 @@ double PaulstretchpluginAudioProcessor::getInputRecordingPositionPercent()
 	return 1.0 / m_recbuffer.getNumSamples()*m_rec_pos;
 }
 
+static constexpr auto recentInputFilesSetting = "recentInputFiles";
+
+static String fileSlicesSetting(const File& file)
+{
+	const auto& path = file.getFullPathName();
+	return "inputFileSlices:" + (File::areFileNamesCaseSensitive() ? path : path.toLowerCase());
+}
+
+PaulstretchpluginAudioProcessor::FileSlices PaulstretchpluginAudioProcessor::getFileSlices(const File& file) const
+{
+	FileSlices slices;
+	if (auto saved = m_propsfile->m_props_file->getXmlValue(fileSlicesSetting(file)))
+	{
+		const double start = saved->getDoubleAttribute("start", 0.0);
+		const double end = saved->getDoubleAttribute("end", 1.0);
+		if (start >= 0.0 && end <= 1.0 && end > start)
+			slices.active = { start, end };
+		slices.regions = decodeRegions(saved->getStringAttribute("regions"));
+	}
+	return slices;
+}
+
+void PaulstretchpluginAudioProcessor::saveCurrentFileSlices()
+{
+	const ScopedLock lock(m_cs);
+	if (m_is_stand_alone_offline || !m_current_file.isLocalFile())
+		return;
+
+	const auto key = fileSlicesSetting(m_current_file.getLocalFile());
+	auto& settings = *m_propsfile->m_props_file;
+	const auto selection = getTimeSelection();
+	const auto regions = getRegions();
+	if (selection == Range<double>(0.0, 1.0) && regions.empty())
+	{
+		settings.removeValue(key);
+		return;
+	}
+
+	XmlElement saved("slices");
+	saved.setAttribute("start", selection.getStart());
+	saved.setAttribute("end", selection.getEnd());
+	saved.setAttribute("regions", encodeRegions(regions));
+	settings.setValue(key, &saved);
+}
+
+File PaulstretchpluginAudioProcessor::getLastInputFile() const
+{
+	RecentlyOpenedFilesList history;
+	history.restoreFromString(m_propsfile->m_props_file->getValue(recentInputFilesSetting));
+	const auto current = m_current_file.isLocalFile() ? m_current_file.getLocalFile() : File{};
+	for (int index = 0; index < history.getNumFiles(); ++index)
+	{
+		const auto candidate = history.getFile(index);
+		if (candidate != current && candidate.existsAsFile())
+			return candidate;
+	}
+	return current.existsAsFile() ? current : File{};
+}
+
+double PaulstretchpluginAudioProcessor::getSourceNormalizeGainDb()
+{
+	if (!getBoolParameter(cpi_normalize_source)->get())
+		return 0.0;
+	const float peak = m_source_peak->peak.load();
+	if (peak <= 1.0e-6f)
+		return 0.0; // silent or not measured yet
+	// bring the source peak to -2 dBFS: a little headroom, since the stretch can produce higher peaks than the
+	// source (limited, so near-silent files don't get absurd gain)
+	return jlimit(-24.0, 48.0, -2.0 - (double)Decibels::gainToDecibels(peak));
+}
+
+std::shared_ptr<const PaulstretchpluginAudioProcessor::WaveOverview>
+PaulstretchpluginAudioProcessor::buildWaveOverview(const AudioBuffer<float>& buf, int numSamples, double sampleRate)
+{
+	auto ov = std::make_shared<WaveOverview>();
+	ov->lengthInSamples = numSamples;
+	ov->sampleRate = sampleRate;
+	const int spb = ov->samplesPerBin;
+	const int nch = buf.getNumChannels();
+	const size_t numBins = (size_t)((numSamples + spb - 1) / spb);
+	ov->mins.assign((size_t)nch, std::vector<float>(numBins, 0.0f));
+	ov->maxs.assign((size_t)nch, std::vector<float>(numBins, 0.0f));
+	for (int ch = 0; ch < nch; ++ch)
+		for (size_t b = 0; b < numBins; ++b)
+		{
+			const int start = (int)b * spb;
+			const auto r = FloatVectorOperations::findMinAndMax(buf.getReadPointer(ch) + start, jmin(spb, numSamples - start));
+			ov->mins[(size_t)ch][b] = r.getStart();
+			ov->maxs[(size_t)ch][b] = r.getEnd();
+		}
+	return ov;
+}
+
+void PaulstretchpluginAudioProcessor::scanSourcePeak(const File& file)
+{
+	auto state = m_source_peak;
+	const int gen = ++state->generation;
+	state->peak = 0.0f;
+	std::atomic_store(&state->overview, std::shared_ptr<const WaveOverview>());
+	m_threadpool->addJob([state, gen, file]()
+	{
+		AudioFormatManager afm;
+		afm.registerBasicFormats();
+		std::unique_ptr<AudioFormatReader> reader(afm.createReaderFor(file));
+		if (reader == nullptr)
+			return;
+		// one pass over the file: the peak (for Normalize source) and a float min/max overview (for drawing)
+		const int nch = (int)reader->numChannels;
+		auto ov = std::make_shared<WaveOverview>();
+		ov->lengthInSamples = reader->lengthInSamples;
+		ov->sampleRate = reader->sampleRate;
+		const int spb = ov->samplesPerBin;
+		const size_t numBins = (size_t)((reader->lengthInSamples + spb - 1) / spb);
+		ov->mins.assign((size_t)nch, std::vector<float>(numBins, 0.0f));
+		ov->maxs.assign((size_t)nch, std::vector<float>(numBins, 0.0f));
+		const int chunk = spb * 256;
+		AudioBuffer<float> buf(nch, chunk);
+		float peak = 0.0f;
+		for (int64 pos = 0; pos < reader->lengthInSamples; pos += chunk)
+		{
+			if (state->generation.load() != gen)
+				return; // another file was loaded meanwhile
+			const int n = (int)jmin<int64>(chunk, reader->lengthInSamples - pos);
+			reader->read(&buf, 0, n, pos, true, true);
+			for (int ch = 0; ch < nch; ++ch)
+			{
+				const float* d = buf.getReadPointer(ch);
+				for (int b = 0; b * spb < n; ++b)
+				{
+					const auto r = FloatVectorOperations::findMinAndMax(d + b * spb, jmin(spb, n - b * spb));
+					const size_t bin = (size_t)(pos / spb) + (size_t)b;
+					ov->mins[(size_t)ch][bin] = r.getStart();
+					ov->maxs[(size_t)ch][bin] = r.getEnd();
+					peak = jmax(peak, std::abs(r.getStart()), std::abs(r.getEnd()));
+				}
+			}
+		}
+		if (state->generation.load() == gen)
+		{
+			state->peak = peak;
+			std::atomic_store(&state->overview, std::shared_ptr<const WaveOverview>(ov));
+		}
+	});
+}
+
 String PaulstretchpluginAudioProcessor::setAudioFile(const URL & url)
+{
+	return loadAudioFile(url, std::nullopt);
+}
+
+String PaulstretchpluginAudioProcessor::loadAudioFile(const URL& url, std::optional<FileSlices> restoredSlices)
 {
     // this handles any permissions stuff (needed on ios)
     std::unique_ptr<InputStream> wi (url.createInputStream (false));
@@ -1405,19 +1945,49 @@ String PaulstretchpluginAudioProcessor::setAudioFile(const URL & url)
 		{
 			return "Too high bit depth in file " + file.getFullPathName();
 		}
+		const ScopedLock lock(m_cs);
+		const bool isNewFile = !m_current_file.isLocalFile() || m_current_file.getLocalFile() != file;
+		if (isNewFile && !restoredSlices)
+			restoredSlices = getFileSlices(file);
+
+		const auto selection = restoredSlices ? restoredSlices->active : getTimeSelection();
+		double start = selection.getStart(), end = selection.getEnd();
+		sanitizeTimeRange(start, end);
+		String sourceError;
+		const auto load = [&] {
+			sourceError = m_stretch_source->setAudioFile(url);
+			if (sourceError.isEmpty())
+				m_stretch_source->setPlayRangeAndSeek({ start, end }, start);
+		};
+		if (m_buffering_source)
+			m_buffering_source->resetSource(load);
+		else
+			load();
+		if (sourceError.isNotEmpty())
+			return sourceError;
+		if (isNewFile)
+			saveCurrentFileSlices();
 		if (m_thumb)
 			m_thumb->setSource(new FileInputSource(file));
-
-
-        // lets not lock
-        //ScopedLock locker(m_cs);
-
-        m_stretch_source->setAudioFile(url);
-
-        //Range<double> currange{ *getFloatParameter(cpi_soundstart),*getFloatParameter(cpi_soundend) };
-		//if (currange.contains(m_stretch_source->getInfilePositionPercent())==false)
-			m_stretch_source->seekPercent(*getFloatParameter(cpi_soundstart));
+		resetPlaybackPosition(start);
 		m_current_file = url;
+		m_play_outside = false;
+		m_using_memory_buffer = false;
+		if (restoredSlices)
+		{
+			setRegions(std::move(restoredSlices->regions));
+			*getFloatParameter(cpi_soundstart) = (float)selection.getStart();
+			*getFloatParameter(cpi_soundend) = (float)selection.getEnd();
+		}
+		if (!m_is_stand_alone_offline)
+		{
+			auto& settings = *m_propsfile->m_props_file;
+			RecentlyOpenedFilesList history;
+			history.restoreFromString(settings.getValue(recentInputFilesSetting));
+			history.setMaxNumberOfItems(2);
+			history.addFile(file);
+			settings.setValue(recentInputFilesSetting, history.toString());
+		}
 
 #if JUCE_IOS
         if (void * bookmark = getURLBookmark(m_current_file)) {
@@ -1426,7 +1996,7 @@ String PaulstretchpluginAudioProcessor::setAudioFile(const URL & url)
 #endif
 
         m_current_file_date = file.getLastModificationTime();
-		m_using_memory_buffer = false;
+		scanSourcePeak(file);
 		setDirty();
 		return String();
 	}
@@ -1495,7 +2065,7 @@ void PaulstretchpluginAudioProcessor::timerCallback(int id)
 			m_cur_num_out_chans = *m_outchansparam;
 			//Logger::writeToLog("Switching to use " + String(m_cur_num_out_chans) + " out channels");
 			String err;
-			startplay({ *getFloatParameter(cpi_soundstart),*getFloatParameter(cpi_soundend) },
+			startplay(getLivePlayRange(),
 				m_cur_num_out_chans, m_curmaxblocksize, err);
 			m_prebuffering_inited = true;
 		}
@@ -1539,12 +2109,23 @@ pointer_sized_int PaulstretchpluginAudioProcessor::handleVstManufacturerSpecific
 	return pointer_sized_int();
 }
 
+void PaulstretchpluginAudioProcessor::useCapturedAudio(int length)
+{
+	const auto useBuffer = [&] {
+		m_stretch_source->setAudioBufferAsInputSource(&m_recbuffer, getSampleRateChecked(), length);
+		resetPlaybackPosition(m_stretch_source->getInfilePositionPercent());
+	};
+	if (m_buffering_source)
+		m_buffering_source->resetSource(useBuffer);
+	else
+		useBuffer();
+}
+
 void PaulstretchpluginAudioProcessor::commitRecording(int lenrecording)
 {
+    const ScopedLock lock(m_cs);
     m_current_file = URL();
-    auto currpos = m_stretch_source->getLastSeekPos();
-    m_stretch_source->setAudioBufferAsInputSource(&m_recbuffer, getSampleRateChecked(), lenrecording);
-    //m_stretch_source->seekPercent(currpos);
+    useCapturedAudio(lenrecording);
     *getFloatParameter(cpi_soundstart) = 0.0f;
     *getFloatParameter(cpi_soundend) = jlimit<double>(0.01, 1.0, (1.0 / lenrecording) * m_rec_count);
 }
@@ -1552,12 +2133,21 @@ void PaulstretchpluginAudioProcessor::commitRecording(int lenrecording)
 
 void PaulstretchpluginAudioProcessor::finishRecording(int lenrecording, bool nosave)
 {
-    m_is_recording_finished = false;
-	m_is_recording_pending = false;
-	m_current_file = URL();
-	m_stretch_source->setAudioBufferAsInputSource(&m_recbuffer, getSampleRateChecked(), lenrecording);
-	*getFloatParameter(cpi_soundstart) = 0.0f;
-	*getFloatParameter(cpi_soundend) = jlimit<double>(0.01, 1.0, (1.0 / lenrecording) * m_rec_count);
+	{
+		const ScopedLock lock(m_cs);
+		m_is_recording_finished = false;
+		m_is_recording_pending = false;
+		m_current_file = URL();
+		useCapturedAudio(lenrecording);
+		setRegions({});
+		// captured audio is in memory: measure its peak and build the overview right away
+		++m_source_peak->generation;
+		const int caplen = (int)jlimit<int64>(0, m_recbuffer.getNumSamples(), m_rec_count);
+		m_source_peak->peak = m_recbuffer.getMagnitude(0, caplen);
+		std::atomic_store(&m_source_peak->overview, buildWaveOverview(m_recbuffer, caplen, getSampleRateChecked()));
+		*getFloatParameter(cpi_soundstart) = 0.0f;
+		*getFloatParameter(cpi_soundend) = jlimit<double>(0.01, 1.0, (1.0 / lenrecording) * m_rec_count);
+	}
 	if (nosave == false && m_save_captured_audio == true)
 	{
 		saveCaptureBuffer();

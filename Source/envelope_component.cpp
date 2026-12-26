@@ -4,6 +4,7 @@
 
 
 #include "envelope_component.h"
+#include "CustomLookAndFeel.h"
 
 EnvelopeComponent::EnvelopeComponent(CriticalSection* cs) : m_cs(cs)
 {
@@ -12,7 +13,9 @@ EnvelopeComponent::EnvelopeComponent(CriticalSection* cs) : m_cs(cs)
 	YFromNormalized = [](double x) { return x; };
 	XFromNormalized = [](double x) { return x; };
 	addChildComponent(&m_bubble);
-    setOpaque(true);
+    // not opaque, although it fills its background: it sits in an editor that is faded while its module is off, and
+    // JUCE doesn't paint behind an opaque component even when a parent is see-through (old pixels showed through)
+    setOpaque(false);
 
 #if JUCE_IOS
     m_menubutton.setButtonText("...");
@@ -42,7 +45,7 @@ void EnvelopeComponent::show_bubble(int x, int y, const envelope_point& node)
 	if (y + 20 > getHeight())
 		y = getHeight() - 20;
 	AttributedString temp(String::formatted("%.2f %.2f", scaledtime, scaledvalue));
-	temp.setColour(Colours::white);
+	temp.setColour(PaulXStretchColours::text);
 	m_bubble.showAt({ x,y,100,20 }, temp , 5000);
 }
 
@@ -63,10 +66,11 @@ void EnvelopeComponent::paint(Graphics& g)
     targsize = 16.0;
 #endif
 
+	// the background is needed under the underlay too
+	g.fillAll(PaulXStretchColours::well);
 	if (!EnvelopeUnderlayDraw)
 	{
-		g.fillAll(Colours::black);
-		g.setColour(Colours::white.darker());
+		g.setColour(PaulXStretchColours::mutedText);
 		juce::Rectangle<int> rect(0, 0, getWidth(), getHeight());
         
 		g.setFont(15.0);
@@ -125,14 +129,14 @@ void EnvelopeComponent::paint(Graphics& g)
 			y0 = y1;
 		}
 	};
-	draw_env(m_env_color, false, 1.0f);
-	draw_env(Colours::aquamarine.darker(), true, 1.0f);
+	draw_env(PaulXStretchColours::mutedText, false, 1.0f);
+	draw_env(PaulXStretchColours::accent, true, 1.0f);
 	for (int i = 0; i < m_envelope->GetNumPoints(); ++i)
 	{
 		const envelope_point& pt = m_envelope->GetNodeAtIndex(i);
 		double xcor = jmap(pt.pt_x, m_view_start_time, m_view_end_time, 0.0, (double)getWidth());
 		double ycor = (double)getHeight() - jmap(pt.pt_y, m_view_start_value, m_view_end_value, 0.0, (double)getHeight());
-		g.setColour(Colours::white);
+		g.setColour(PaulXStretchColours::text);
 		if (pt.Status == 0)
 			g.drawRect((float)xcor - targsize*0.5f, (float)ycor - targsize*0.5f, targsize, targsize, 1.0f);
 		else g.fillRect((float)xcor - targsize*0.5f, (float)ycor - targsize*0.5f, targsize, targsize);

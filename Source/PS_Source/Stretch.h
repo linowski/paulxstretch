@@ -159,11 +159,13 @@ class FFT
 	public:
 		FFT(int nsamples_, bool no_inverse=false);//samples must be even
 		~FFT();
-		void smp2freq();//input is smp, output is freq (phases are discarded)
-		void freq2smp();//input is freq,output is smp (phases are random)
+		void smp2freq(bool computePhase = false);//input is smp, output is freq (and phase, if asked; otherwise phases are discarded)
+		void freq2smp(const REALTYPE* phases = nullptr);//input is freq (+ optional phases), output is smp (phases are random when none given)
 		void applywindow(FFTWindow type);
+		const std::vector<REALTYPE>& getWindowData() const { return window.data; }
 		std::vector<REALTYPE> smp;//size of samples/2
 		std::vector<REALTYPE> freq;//size of samples
+		std::vector<REALTYPE> phase;//analysis phases, filled by smp2freq(true)
 		
 		
 		int nsamples=0;
@@ -227,6 +229,7 @@ class Stretch
 		int get_skip_nsamples();//used for shorten
 
 		void set_rap(REALTYPE newrap);//set the current stretch value
+		void set_smear(REALTYPE s) { m_smear = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s); } // 1 = classic random phases, 0 = phase coherent
 
 		void set_onset_detection_sensitivity(REALTYPE detection_sensitivity);;
 		void here_is_onset(REALTYPE onset);
@@ -249,6 +252,7 @@ class Stretch
 //		REALTYPE *in_pool;//de marimea in_bufsize
 		REALTYPE rap,onset_detection_sensitivity;
 		std::vector<REALTYPE> old_out_smps;
+		bool hasPreviousOutputFrame = false;
 		std::vector<REALTYPE> old_freq;
 		std::vector<REALTYPE> new_smps,old_smps,very_old_smps;
 
@@ -260,6 +264,16 @@ class Stretch
 		int skip_samples;
 		bool require_new_buffer;
 		bool bypass,freezing;
+
+		// Smear / phase-coherent resynthesis (phase vocoder with identity phase locking)
+		void makeCoherentOutput(int start_pos);
+		REALTYPE m_smear = 1.0f;
+		bool m_pvValid = false;
+		int64_t m_inputCount = 0;      // input samples consumed so far (incl. skipped)
+		int64_t m_prevFrameStart = 0;  // input position of the previous analysis frame
+		std::vector<REALTYPE> m_prevAnaPhase, m_synthPhase, m_binFreq, m_outPhase;
+		std::vector<int> m_peakOf;     // for every bin, the peak bin whose phase it is locked to
+		std::mt19937 m_smearRand; // seeded per instance (see constructor) so each channel gets its own random phases
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Stretch)
 };
 

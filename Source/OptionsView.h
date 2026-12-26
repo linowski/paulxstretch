@@ -12,13 +12,42 @@
 #include "GenericItemChooser.h"
 
 
+// Gives JUCE's audio device form the same left-aligned label column as the Export panel.
+class AudioFormLookAndFeel : public CustomLookAndFeel
+{
+public:
+    BorderSize<int> getLabelBorderSize(Label& label) override
+    {
+        if (!isFormLabel(label))
+            return CustomLookAndFeel::getLabelBorderSize(label);
+        return { 1, 0, 1, 10000 }; // JUCE limits the width to the space left of the control: fills the whole column
+    }
+
+    void drawLabel(Graphics& g, Label& label) override
+    {
+        if (!isFormLabel(label)) {
+            CustomLookAndFeel::drawLabel(g, label);
+            return;
+        }
+        g.setColour(label.findColour(Label::textColourId).withMultipliedAlpha(label.isEnabled() ? 1.0f : 0.5f));
+        g.setFont(getLabelFont(label));
+        g.drawFittedText(label.getText().trimCharactersAtEnd(":"), label.getLocalBounds().withTrimmedLeft(4).withTrimmedRight(4),
+                         Justification::centredLeft, 1, label.getMinimumHorizontalScale());
+    }
+
+private:
+    static bool isFormLabel(const Label& label) { return label.isAttachedOnLeft() && label.getAttachedComponent() != nullptr; }
+};
+
+
 class OptionsView :
 public Component,
 public Button::Listener,
 public SonoChoiceButton::Listener,
 public GenericItemChooser::Listener,
 public TextEditor::Listener,
-public MultiTimer
+public MultiTimer,
+public ChangeListener
 {
 public:
     OptionsView(PaulstretchpluginAudioProcessor& proc, std::function<AudioDeviceManager*()> getaudiodevicemanager);
@@ -35,6 +64,7 @@ public:
     void removeListener(Listener * listener) { listeners.remove(listener); }
 
     void timerCallback(int timerid) override;
+    void changeListenerCallback(ChangeBroadcaster* source) override; // audio device setup changed (standalone)
 
     void buttonClicked (Button* buttonThatWasClicked) override;
 
@@ -88,12 +118,39 @@ protected:
 
     CustomBigTextLookAndFeel smallLNF;
     CustomBigTextLookAndFeel sonoSliderLNF;
+    AudioFormLookAndFeel audioFormLNF;
+
+    static constexpr int formInset = 12;       // space between the tab frame and the content
+    static constexpr int formLabelWidth = 152; // label column, the same in AUDIO and OPTIONS
 
 
     ListenerList<Listener> listeners;
 
     std::unique_ptr<AudioDeviceSelectorComponent> mAudioDeviceSelector;
     std::unique_ptr<Viewport> mAudioOptionsViewport;
+#if JUCE_WINDOWS
+    struct WindowsAudioPanel : Component
+    {
+        explicit WindowsAudioPanel(Viewport& viewport) : deviceViewport(viewport)
+        {
+            addAndMakeVisible(followOutput);
+            addAndMakeVisible(deviceViewport);
+        }
+
+        void resized() override
+        {
+            auto bounds = getLocalBounds();
+            bounds.removeFromTop(8);
+            bounds.removeFromLeft(formInset);
+            followOutput.setBounds(bounds.removeFromTop(30));
+            deviceViewport.setBounds(bounds);
+        }
+
+        Viewport& deviceViewport;
+        ToggleButton followOutput { "Follow Windows output" };
+    };
+    std::unique_ptr<WindowsAudioPanel> mWindowsAudioPanel;
+#endif
     std::unique_ptr<Viewport> mOtherOptionsViewport;
     std::unique_ptr<Viewport> mRecordOptionsViewport;
 
@@ -101,6 +158,8 @@ protected:
     std::unique_ptr<Component> mOptionsComponent;
     std::unique_ptr<Viewport> mAboutViewport;
     std::unique_ptr<Label> mAboutLabel;
+
+    Label mPlaybackHeading, mCaptureHeading, mRecordingHeading, mInterfaceHeading;
 
     int minOptionsHeight = 0;
     int minRecOptionsHeight = 0;
@@ -125,6 +184,7 @@ protected:
     std::unique_ptr<ToggleButton> mOptionsSliderSnapToMouseButton;
     std::unique_ptr<TextButton> mOptionsDumpPresetToClipboardButton;
     std::unique_ptr<ToggleButton> mOptionsShowTechnicalInfoButton;
+    std::unique_ptr<ToggleButton> mOptionsAllowTinyFFTButton;
     std::unique_ptr<TextButton> mOptionsResetParamsButton;
 
     std::unique_ptr<SonoChoiceButton> mRecFormatChoice;
@@ -132,6 +192,31 @@ protected:
     std::unique_ptr<Label> mRecFormatStaticLabel;
     std::unique_ptr<Label> mRecLocationStaticLabel;
     std::unique_ptr<TextButton> mRecLocationButton;
+
+    // processing channel counts (moved here from the main window), attached to the plugin parameters.
+    // Shown at the top of the AUDIO tab in the standalone app, and in OPTIONS when there is no AUDIO tab (plugin).
+    struct ChannelsRow : Component
+    {
+        Label title, inLabel, outLabel;
+        Slider inSlider { Slider::IncDecButtons, Slider::TextBoxLeft }, outSlider { Slider::IncDecButtons, Slider::TextBoxLeft };
+        std::unique_ptr<SliderParameterAttachment> inAttachment, outAttachment;
+        void resized() override
+        {
+            FlexBox box;
+            box.alignItems = FlexBox::AlignItems::center;
+            const float h = (float) getHeight();
+            box.items.add(FlexItem(140, h, title));
+            box.items.add(FlexItem(34, h, inLabel));
+            box.items.add(FlexItem(110, h, inSlider).withMargin({ 0, 0, 0, 4 }));
+            box.items.add(FlexItem(42, h, outLabel));
+            box.items.add(FlexItem(110, h, outSlider).withMargin({ 0, 0, 0, 4 }));
+            box.performLayout(getLocalBounds());
+        }
+    };
+    std::unique_ptr<ChannelsRow> mChannelsRow;
+    bool mChannelsInAudioTab = false; // true in the standalone app: channels follow the device's active channels instead
+    AudioDeviceManager* mWatchedDeviceManager = nullptr;
+    void syncProcessingChannelsFromDevice();
 
     std::unique_ptr<TabbedComponent> mSettingsTab;
 

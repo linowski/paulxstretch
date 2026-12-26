@@ -7,6 +7,8 @@
 #include "../JuceLibraryCode/JuceHeader.h"
 #include "PluginProcessor.h"
 #include <memory>
+#include <optional>
+#include <array>
 #include <vector>
 #include <map>
 #include "envelope_component.h"
@@ -68,8 +70,35 @@ public:
 	MySlider(NormalisableRange<float>* range);
 	double proportionOfLengthToValue(double x) override;
 	double valueToProportionOfLength(double x) override;
+
+	// magnetic snap points while dragging: values within `pixelTolerance` pixels of a point jump to it
+	// (pixels, so it feels the same on linear and skewed sliders); hold Shift to bypass
+	void setSnapPoints(std::vector<double> points, double pixelTolerance = 6.0)
+	{
+		m_snapPoints = std::move(points);
+		m_snapTolerance = pixelTolerance;
+		// the look and feel draws the track with small rounded breaks at these values
+		Array<var> arr;
+		for (double p : m_snapPoints) arr.add(p);
+		getProperties().set("snapPoints", arr);
+		repaint();
+	}
+	double snapValue(double attemptedValue, DragMode dragMode) override
+	{
+		if (dragMode != notDragging && !ModifierKeys::currentModifiers.isShiftDown() && getWidth() > 0)
+		{
+			const double x = getPositionOfValue(attemptedValue);
+			for (double p : m_snapPoints)
+				if (p >= getMinimum() && p <= getMaximum() && std::abs(x - getPositionOfValue(p)) <= m_snapTolerance)
+					return p;
+		}
+		return attemptedValue;
+	}
+
 private:
 	NormalisableRange<float>* m_range = nullptr;
+	std::vector<double> m_snapPoints;
+	double m_snapTolerance = 0.0;
 };
 
 class ParameterComponent : public Component,
@@ -85,8 +114,16 @@ public:
     void comboBoxChanged (ComboBox* comboBoxThatHasChanged);
 	void updateComponent();
 	void setHighLighted(bool b);
+	void resetToDefault();
+	void setAccentColour(Colour c); // tints label, slider track and thumb
+	void setLabelWidth(int w) { if (w != m_fixedLabelWidth) { m_fixedLabelWidth = w; resized(); } } // 0 = choose from own width
+	void setLabelBold(bool b) { m_labelBold = b; resized(); }
+	void setLayoutFlex(float f) { m_layoutFlex = f; } // relative width within its group row
+	float getLayoutFlex() const { return m_layoutFlex; }
+	void mouseDoubleClick(const MouseEvent& e) override;
 	int m_group_id = -1;
 	Slider* getSlider() const { return m_slider.get(); }
+	MySlider* getMySlider() const { return m_slider.get(); }
 
     DrawableButton* getDrawableButton() const { return m_drawtogglebut.get(); }
     ToggleButton* getToggleButton() const { return m_togglebut.get(); }
@@ -102,9 +139,12 @@ private:
 	bool m_notify_only_on_release = false;
 	bool m_dragging = false;
 	Colour m_labeldefcolor;
+	int m_fixedLabelWidth = 0;
+	bool m_labelBold = false;
+	float m_layoutFlex = 1.0f;
 };
 
-class ParameterGroupComponent : public Component
+class ParameterGroupComponent : public Component, public SettableTooltipClient
 {
 public:
     ParameterGroupComponent(const String & name, int groupid, PaulstretchpluginAudioProcessor* proc, bool showtoggle=true);
@@ -135,8 +175,37 @@ public:
 
     std::function<void(void)> EnabledChangedCallback;
 
+    // Vertical drag-to-reorder support (used for the spectral processing chain rows)
+    void setReorderable(bool flag);
+    void setDragHighlighted(bool flag) { if (m_dragHighlighted != flag) { m_dragHighlighted = flag; repaint(); } }
+    std::function<void(const MouseEvent&)> ReorderDragStarted;
+    std::function<void(const MouseEvent&)> ReorderDragged;
+    std::function<void()> ReorderDragEnded;
+    std::function<void()> Clicked;
+
+    void mouseDown(const MouseEvent& e) override;
+    void mouseDrag(const MouseEvent& e) override;
+    void mouseUp(const MouseEvent& e) override;
+    void mouseDoubleClick(const MouseEvent& e) override; // resets every parameter in the row
+
+    // optional editor shown under the title line when the row is expanded (Ratio mixer, Free filter)
+    void setExpandableContent(Component* content, int height);
+    void setExpanded(bool expanded);
+    bool isExpanded() const { return m_expanded; }
+    std::function<void()> ExpandedChanged;
+    // subtle "Reset" link on the right of the title line (title-only rows)
+    void setResetAction(std::function<void()> action);
+
 private:
     int doLayout(juce::Rectangle<int> bounds); // returns min height
+    bool m_reorderable = false;
+    bool m_dragHighlighted = false;
+    Component* m_expandContent = nullptr;
+    std::unique_ptr<TextButton> m_resetButton;
+    int m_expandHeight = 0;
+    bool m_expanded = false;
+    int m_titleRowHeight = 36;
+    static constexpr int gripWidth = 16;
 
     //uptrvec<ParameterComponent> m_parcomps;
     std::vector<ParameterComponent*> m_parcomps;
@@ -157,18 +226,19 @@ private:
 };
 
 
-class PerfMeterComponent : public Component, public Timer
+class PerfMeterComponent : public Component, public Timer, public SettableTooltipClient
 {
 public:
 	PerfMeterComponent(PaulstretchpluginAudioProcessor* p);
 	void paint(Graphics& g) override;
 	void mouseDown(const MouseEvent& ev) override;
+	void mouseEnter(const MouseEvent&) override { repaint(); }
+	void mouseExit(const MouseEvent&) override { repaint(); }
+	void mouseUp(const MouseEvent&) override { repaint(); }
 	void timerCallback() override;
 	PaulstretchpluginAudioProcessor* m_proc = nullptr;
 
     bool enabled = true;
-private:
-    ColourGradient m_gradient;
 };
 
 class MyThumbCache : public AudioThumbnailCache
@@ -185,12 +255,11 @@ public:
 class WaveformComponent : public Component, public ChangeListener, public Timer
 {
 public:
-	WaveformComponent(AudioFormatManager* afm, AudioThumbnail* thumb, StretchAudioSource* sas);
+	WaveformComponent(AudioThumbnail* thumb, PaulstretchpluginAudioProcessor& processor);
 	~WaveformComponent();
 	void changeListenerCallback(ChangeBroadcaster* cb) override;
 	void paint(Graphics& g) override;
 	void timerCallback() override;
-	std::function<double()> CursorPosCallback;
 	std::function<void(double)> SeekCallback;
 	std::function<void(Range<double>, int)> TimeSelectionChangedCallback;
 	std::function<URL()> GetFileCallback;
@@ -222,7 +291,43 @@ private:
 	bool m_mousedown = false;
 	bool m_didseek = false;
 	bool m_didchangetimeselection = false;
-	int m_topmargin = 0;
+	static constexpr int m_topmargin = 0;
+	double m_fft_adjust_until = 0.0; // ms timestamp; FFT window is emphasized while the size is being changed
+	double m_smear_adjust_until = 0.0; // same, while Smear is being changed
+	float m_wave_gain = 1.0f; // vertical scale of the drawn waveform (Normalize source gain)
+	float m_wave_scale = 1.0f; // display scale the cached waveform image is rendered at
+	const void* m_drawn_overview = nullptr; // overview the cached image was drawn from
+	juce::Rectangle<int> m_zoomOutBounds; // "Zoom out" label, empty when not zoomed in
+	static constexpr int selectionHandleHeight = 26; // grab area along the top of a partial selection (grip dots in its middle)
+	bool hasPartialSelection() const { return m_time_sel_start >= 0.0 && m_time_sel_end > m_time_sel_start
+		&& (m_time_sel_start > 1.0e-6 || m_time_sel_end < 1.0 - 1.0e-6); }
+	bool m_zoomOutClicked = false; // a press on one of the waveform's own buttons ("Zoom out", clear selection)
+	// regions: the selections besides the active one (m_time_sel_start/end); kept by the processor
+	struct ClearButton { juce::Rectangle<int> bounds; int region; }; // region -1 = the active selection
+	std::vector<ClearButton> m_clearButtons; // the "x" next to each selection
+	const ClearButton* clearButtonAt(juce::Point<int> pos) const;
+	int m_hover_region = -1;       // region whose grab area or edge is hovered
+	int m_pending_region = -1;     // region pressed: becomes active on click or when the drag starts
+	bool m_press_outside = false;  // pressed outside every selection: dragging adds a new one
+	bool m_button_gesture = false; // the current click sequence started on one of the waveform's own buttons
+	int regionAt(int x);
+	int getEdgeAt(Range<double> range, int x, int y);
+	void activateRegion(int index);
+	void stashActiveSelection();
+	float m_last_smear = -1.0f;
+
+	// frequency overlay (log-frequency ruler + lines) shown while frequency controls change
+	enum class FreqFocus { None, Harmonics, Filter, FreqShift, PitchShift };
+	FreqFocus m_freq_focus = FreqFocus::None;
+	double m_freq_overlay_until = 0.0;
+	std::array<float, 7> m_last_freq_pars {};
+	bool m_freq_pars_init = false;
+	void seekToClick(double pos);
+	void updateFrequencyOverlayState();
+	void paintFrequencyOverlay(Graphics& g, juce::Rectangle<int> plot);
+	void paintFFTWindow(Graphics& g, juce::Rectangle<int> plot, double duration);
+	// playhead in the FFT window's colour (ice blue while frozen)
+	Colour playheadColour() { return m_processor.getBoolParameter(cpi_freeze)->get() ? PaulXStretchColours::freeze : PaulXStretchColours::fftWindow; }
     bool m_timedrag_started = false;
 	int getTimeSelectionEdge(int x, int y);
 	std::pair<Range<double>, Range<double>> m_file_cached;
@@ -230,9 +335,10 @@ private:
 	double m_sr = 0.0;
 	int m_fft_size = 0;
 	double m_last_startpos = 0.0;
-	int64_t m_last_source_pos = -1;
-	double m_last_source_pos_update_time = 0.0;
+	std::optional<double> m_playhead_position;
+	double m_next_waveform_refresh = 0.0;
 	Image m_waveimage;
+	PaulstretchpluginAudioProcessor& m_processor;
 	StretchAudioSource* m_sas = nullptr;
 #ifdef JUCE_MODULE_AVAILABLE_juce_opengl
 	OpenGLContext m_ogl;
@@ -253,36 +359,6 @@ private:
 	{
 		return static_cast<T>(jmap<double>(norm, m_view_range.getStart(), m_view_range.getEnd(), 0, getWidth()));
 	}
-};
-
-class SpectralChainEditor : public Component
-{
-public:
-    SpectralChainEditor();
-	void paint(Graphics& g) override;
-	void setSource(StretchAudioSource* src);
-	void mouseDown(const MouseEvent& ev) override;
-	void mouseDrag(const MouseEvent& ev) override;
-	void mouseUp(const MouseEvent& ev) override;
-	std::function<void(int)> ModuleSelectedCallback;
-	std::function<void(void)> ModuleOrderOrEnabledChangedCallback;
-	const std::vector <SpectrumProcess>& getOrder() const { return m_order; }
-	void setModuleSelected(int id);
-	void moveModule(int old_id, int new_id);
-private:
-	StretchAudioSource * m_src = nullptr;
-	bool m_did_drag = false;
-	int m_cur_index = -1;
-	int m_drag_x = 0;
-    int m_downoffset_x = 0;
-    std::vector<SpectrumProcess> m_order;
-    std::unique_ptr<Drawable> m_enabledImage;
-    std::unique_ptr<Drawable> m_disabledImage;
-    Colour m_bgcolor;
-    Colour m_selbgcolor;
-    Colour m_dragbgcolor;
-
-	void drawBox(Graphics& g, int index, int x, int y, int w, int h);
 };
 
 class RatioMixerEditor : public Component, public Timer
@@ -321,10 +397,10 @@ private:
 	int m_slidwidth = 350;
 };
 
-class MyTabComponent : public TabbedComponent
+class MyTabComponent : public FramedTabs
 {
 public:
-	MyTabComponent(int& curtab) : TabbedComponent(TabbedButtonBar::TabsAtTop), m_cur_tab(curtab) {}
+	MyTabComponent(int& curtab) : FramedTabs(PaulXStretchColours::canvas), m_cur_tab(curtab) {}
 	void currentTabChanged(int newCurrentTabIndex, const String&) override
 	{
 		//m_cur_tab = newCurrentTabIndex;
@@ -486,6 +562,32 @@ private:
 	int64 m_playpos = 0;
 };
 
+class RenderSettingsComponent;
+
+// Panel shown under the top bar (Output and Settings; the Input browser has the same look). The top bar stays
+// visible above it; the area below is dimmed. The panel sits under the button that opened it.
+class PanelOverlay : public Component
+{
+public:
+	PanelOverlay(const String& title, Component* content, std::unique_ptr<Component> ownedContent = nullptr);
+	~PanelOverlay() override;
+	void resized() override;
+	void paint(Graphics& g) override;
+	void mouseDown(const MouseEvent& e) override;
+	bool keyPressed(const KeyPress& key) override;
+	std::function<void()> onDismiss;
+	std::function<int()> getContentHeight; // preferred content height; when not set the panel fills the height
+	void setPanelPlacement(int x, int width) { m_panelX = x; m_panelWidth = width; resized(); repaint(); }
+	Component* getContent() const { return m_content; }
+private:
+	juce::Rectangle<int> getPanelBounds() const;
+	Label m_heading;
+	TextButton m_closeButton;
+	Component* m_content = nullptr;
+	std::unique_ptr<Component> m_ownedContent;
+	int m_panelX = 0, m_panelWidth = 420;
+};
+
 class MyFileBrowserComponent : public Component, public FileBrowserListener
 {
 public:
@@ -493,6 +595,9 @@ public:
 	~MyFileBrowserComponent();
 	void resized() override;
 	void paint(Graphics& g) override;
+	void mouseDown(const MouseEvent& event) override;
+	void updateLastInputShortcut();
+	std::function<void()> onDismiss;
 	std::function<void(int, File)> OnAction;
 	void selectionChanged() override;
 
@@ -505,6 +610,16 @@ public:
 	/** Callback when the browser's root folder changes. */
 	void browserRootChanged(const File& newRoot) override;
 private:
+	juce::Rectangle<int> getPanelBounds() const;
+	int m_panelX = 0;
+public:
+	void setPanelX(int x) { m_panelX = x; resized(); repaint(); }
+private:
+	bool loadFile(const File& file);
+	Label m_heading;
+	TextButton m_closeButton;
+	TextButton m_lastInputButton;
+	File m_lastInputFile;
 	std::unique_ptr<FileBrowserComponent> m_fbcomp;
 	WildcardFileFilter m_filefilter;
 	PaulstretchpluginAudioProcessor& m_proc;
@@ -557,6 +672,9 @@ public:
 
 private:
 
+    void showSpectralGroupTab(int groupid);
+    void resetSpectralModule(int groupid); // Reset link on the Ratio mixer / Free filter rows
+    void updateWaveformAudioInfo();
     bool isSpectrumProcGroupEnabled(int groupid);
     void setSpectrumProcGroupEnabled(int groupid, bool enabled);
 
@@ -585,14 +703,34 @@ private:
 	TextButton m_import_button;
 	TextButton m_settings_button;
 	TextButton m_render_button;
+	Label m_input_filename;
+	Label m_output_filename;
+	URL m_displayed_source;
+	void updateFileNames();
     std::unique_ptr<DrawableButton> m_rewind_button;
 	Label m_info_label;
-	SpectralChainEditor m_spec_order_ed;
-    double m_lastspec_select_time = 0.0;
-    int m_lastspec_select_group = -1;
+    // spectral module rows are laid out top-to-bottom in processing order, drag to reorder
+    void setupSpectralGroupReordering(ParameterGroupComponent* group);
+    void dragSpectralGroup(ParameterGroupComponent* group, const MouseEvent& e);
+    std::vector<int> getSpectralOrderIds();
+    std::vector<int> m_laidOutSpectralOrder;
+    int m_dragGroupOffsetY = 0;
+    int m_fitHeight = 0; // editor height needed to show every control without scrolling
+    int m_rowsInsetLeft = 2, m_rowsInsetRight = 2; // where the rows really start/end inside the layout area
+    bool m_inInsetRelayout = false;
+    bool m_initialFocusDone = false; // keyboard focus given to the editor once it is first shown
+    double m_lastSelectionFlush = 0.0; // ms; throttles prebuffer flushes while the selection is dragged
+    // flush the prebuffer when the user changes sound settings, so changes are heard immediately
+    void flushPrebufferOnSettingChanges(bool snapshotOnly = false);
+    // where playback begins in a range: its start, or its end when playing in reverse
+    double playStartFor(Range<double> range) { return processor.getBoolParameter(cpi_reverse)->get() ? jmax(range.getStart(), range.getEnd() - 1.0e-6) : range.getStart(); }
+    std::vector<float> m_lastSettingsSnapshot;
+    bool m_settingsFlushPending = false;
+    double m_lastSettingsChange = 0.0, m_lastSettingsFlush = 0.0, m_lastUserMouseActivity = -1.0e9;
     bool m_shortMode = false;
     File m_lastRecordedFile;
     std::unique_ptr<Label> m_fileRecordingLabel;
+    TextButton m_openRecordingButton; // "Open" link for the last output recording
     std::unique_ptr<DrawableButton> m_recordingButton;
 
     bool settingsWasShownOnDown = false;
@@ -613,6 +751,13 @@ private:
 	std::vector<int> m_capturelens{ 2,5,10,30,60,120 };
 	
 	std::unique_ptr<MyFileBrowserComponent> m_filechooser;
+	std::unique_ptr<PanelOverlay> m_renderOverlay;
+	std::unique_ptr<PanelOverlay> m_settingsOverlay;
+	RenderSettingsComponent* m_renderSettings = nullptr; // owned by m_renderOverlay
+	int m_topBarBottom = 0;   // panels open below this line
+	void layoutPanels();      // positions the Input/Output/Settings panels under their buttons
+	void closePanels(Component* except = nullptr);
+	void updatePanelButtons(); // highlights the button whose panel is open
     std::unique_ptr<FileChooser> fileChooser;
 	WildcardFileFilter m_filefilter;
 

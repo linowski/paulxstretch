@@ -63,6 +63,7 @@ public:
 	bool isPaused() const;
 
 	void seekPercent(double pos);
+	void setPlayRangeAndSeek(Range<double> playrange, double pos); // both at once, without the range-change fade
 	
 	double getOutputDurationSecondsForRange(Range<double> range, int fftsize);
 	
@@ -84,6 +85,7 @@ public:
 	void setClippingEnabled(bool b) { m_clip_output = b; }
 	bool isLoopingEnabled();
 	void setLoopingEnabled(bool b);
+	void setReversePlay(bool b); // play the source backwards (stretched and dry)
 	void setMaxLoops(int64_t numloops) { m_maxloops = numloops; }
 	void setAudioBufferAsInputSource(AudioBuffer<float>* buf, int sr, int len);
     bool isAudioBufferInputSource() const { return m_audiobuffer_is_source; }
@@ -96,6 +98,7 @@ public:
 	void setPreviewDry(bool b);
 	bool isPreviewingDry() const;
 	void setDryPlayrate(double rate);
+	void setWetMix(float wetFraction);
 	double getDryPlayrate() const;
 	int m_param_change_count = 0;
 	double getLastSeekPos() const { return m_seekpos; }
@@ -169,6 +172,14 @@ private:
 	bool m_preview_dry = false;
 	double m_dryplayrate = 1.0;
 	AudioBuffer<float> m_drypreviewbuf;
+	std::unique_ptr<AInputS> m_dry_mix_input;
+	WDL_Resampler m_dry_mix_resampler { 4 * 65536 };
+	std::vector<double> m_dry_mix_samples;
+	LinearSmoothedValue<float> m_wet_mix { 1.0f };
+	double m_dry_mix_position = 0.0;
+	bool m_dry_mix_needs_seek = true;
+	bool prepareDryMix(int frames);
+	void resampleDryInput(AInputS& input, WDL_Resampler& resampler, int frames, std::vector<double>& samples);
 	int64_t m_last_filepos = 0;
 	void playDrySound(const AudioSourceChannelInfo & bufferToFill);
 	int m_current_spec_order_preset = -1;

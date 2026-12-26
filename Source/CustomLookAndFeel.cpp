@@ -7,107 +7,78 @@
 //==============================================================================
 CustomLookAndFeel::CustomLookAndFeel()
 {
-    // setColour (mainBackgroundColourId, Colour::greyLevel (0.8f));
-    //DBG("Sonolook and feel");
-    
+    using namespace PaulXStretchColours;
     setUsingNativeAlertWindows(true);
+    fontScale = 1.0f;
 
-    fontScale = 1.0;
-    
+    auto scheme = getDarkColourScheme();
+    scheme.setUIColour(ColourScheme::UIColour::windowBackground, canvas);
+    scheme.setUIColour(ColourScheme::UIColour::widgetBackground, panel);
+    scheme.setUIColour(ColourScheme::UIColour::menuBackground, panel);
+    scheme.setUIColour(ColourScheme::UIColour::outline, border);
+    scheme.setUIColour(ColourScheme::UIColour::defaultText, text);
+    scheme.setUIColour(ColourScheme::UIColour::defaultFill, accentTrack);
+    scheme.setUIColour(ColourScheme::UIColour::highlightedText, accent);
+    scheme.setUIColour(ColourScheme::UIColour::highlightedFill, accentPanel);
+    scheme.setUIColour(ColourScheme::UIColour::menuText, text);
+    setColourScheme(scheme);
 
-    setColourScheme(getDarkColourScheme());
-    
-    getCurrentColourScheme().setUIColour(ColourScheme::UIColour::windowBackground, Colour::fromFloatRGBA(0.0, 0.0, 0.0, 1.0));
-    getCurrentColourScheme().setUIColour(ColourScheme::UIColour::widgetBackground, Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0));
-    getCurrentColourScheme().setUIColour(ColourScheme::UIColour::outline, Colour::fromFloatRGBA(0.3, 0.3, 0.3, 0.5));
+    setColour(ResizableWindow::backgroundColourId, canvas);
+    setColour(Label::textColourId, text);
+    setColour(Label::textWhenEditingColourId, text);
+    setColour(TextButton::buttonColourId, raised);
+    setColour(TextButton::buttonOnColourId, accentPanel);
+    setColour(TextButton::textColourOnId, accent);
+    setColour(TextButton::textColourOffId, text);
+    setColour(ToggleButton::textColourId, text);
+    setColour(ToggleButton::tickColourId, accent);
+    setColour(ScrollBar::thumbColourId, border.brighter(0.25f));
 
-    setColour (Label::textColourId, Colour (0xffcccccc));
-    setColour (Label::textWhenEditingColourId, Colour (0xffe9e9e9));
-    
-    setColour(ResizableWindow::backgroundColourId, Colour(0xff111111));
-    
-    //setColour (TextButton::buttonColourId, Colour (0xff363636));
-    setColour (TextButton::buttonColourId, Colour::fromFloatRGBA(0.15, 0.15, 0.15, 0.7)); // old one
-    //setColour (TextButton::buttonColourId, Colour::fromFloatRGBA(0.15, 0.15, 0.15, 0.0));
-    //setColour (TextButton::buttonOnColourId, Colour (0xff3d70c8));
-    setColour (TextButton::buttonOnColourId, Colour::fromFloatRGBA(0.5, 0.4, 0.6, 0.8));
-    setColour (TextButton::textColourOnId, Colour (0xddcccccc));
-    setColour (TextButton::textColourOffId, Colour (0xdde9e9e9));
+    setColour(ComboBox::backgroundColourId, raised);
+    setColour(ComboBox::textColourId, text);
+    setColour(ComboBox::outlineColourId, border);
+    setColour(ComboBox::arrowColourId, mutedText);
+    setColour(TextEditor::backgroundColourId, well);
+    setColour(TextEditor::textColourId, text);
+    setColour(TextEditor::highlightColourId, accentPanel);
+    setColour(TextEditor::highlightedTextColourId, text);
+    setColour(TextEditor::outlineColourId, border);
+    setColour(TextEditor::focusedOutlineColourId, accent);
 
-    setColour (ToggleButton::textColourId, Colour (0xddcccccc));
+    setColour(Slider::backgroundColourId, border);
+    setColour(Slider::rotarySliderOutlineColourId, border);
+    setColour(Slider::textBoxTextColourId, text);
+    setColour(Slider::textBoxBackgroundColourId, well);
+    setColour(Slider::textBoxHighlightColourId, accentPanel);
+    setColour(Slider::textBoxOutlineColourId, border);
+    setColour(Slider::trackColourId, accentTrack);
+    setColour(Slider::thumbColourId, accent);
+    setColour(Slider::rotarySliderFillColourId, accent);
 
-    
-    setColour (ScrollBar::ColourIds::thumbColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.7));
-    
-    //setColour (ComboBox::backgroundColourId, Colour (0xff161616));
-    setColour (ComboBox::backgroundColourId, Colour::fromFloatRGBA(0.15, 0.15, 0.15, 0.7));
-    setColour (ComboBox::textColourId, Colour (0xdde9e9e9));
-    setColour (ComboBox::outlineColourId, Colour::fromFloatRGBA(0.3, 0.3, 0.3, 0.5));
+    // same softened border as the control group rows
+    setColour(TabbedButtonBar::tabOutlineColourId, border.withAlpha(0.55f));
+    setColour(TabbedButtonBar::tabTextColourId, mutedText);
+    setColour(TabbedButtonBar::frontTextColourId, accent);
+    setColour(TabbedComponent::outlineColourId, border.withAlpha(0.55f));
+    setColour(ListBox::backgroundColourId, panel);
+    setColour(ListBox::outlineColourId, border);
+    setColour(BubbleComponent::backgroundColourId, raised);
+    setColour(BubbleComponent::outlineColourId, border);
+    setColour(TooltipWindow::textColourId, text);
+    setColour(TooltipWindow::backgroundColourId, raised);
+    setColour(TooltipWindow::outlineColourId, border);
+    setColour(PopupMenu::backgroundColourId, panel);
+    setColour(PopupMenu::textColourId, text);
+    setColour(PopupMenu::highlightedBackgroundColourId, accentPanel);
+    setColour(PopupMenu::highlightedTextColourId, accent);
+    setColour(SidePanel::backgroundColour, panel);
+    setColour(DrawableButton::textColourId, mutedText);
+    setColour(DrawableButton::textColourOnId, accent);
+    setColour(DrawableButton::backgroundOnColourId, accentPanel);
+    setColour(DirectoryContentsDisplayComponent::highlightColourId, accentPanel);
+    setColour(DirectoryContentsDisplayComponent::textColourId, text);
 
-    setColour (TextEditor::backgroundColourId, Colour (0xff050505));
-    setColour (TextEditor::textColourId, Colour (0xffe9e9e9));
-    setColour (TextEditor::highlightColourId, Colour (0xff5959f9));
-    setColour (TextEditor::outlineColourId, Colour::fromFloatRGBA(0.3, 0.3, 0.3, 0.5));
-    setColour (TextEditor::focusedOutlineColourId, Colour::fromFloatRGBA(0.5, 0.5, 0.5, 0.7));
-
-    setColour (Slider::backgroundColourId, Colour::fromFloatRGBA(0.2, 0.2, 0.2, 1.0));
-    setColour (Slider::rotarySliderOutlineColourId, Colour::fromFloatRGBA(0.2, 0.2, 0.2, 1.0));
-    setColour (Slider::textBoxTextColourId, Colour(0xddcccccc));
-    setColour (Slider::textBoxBackgroundColourId, Colour::fromFloatRGBA(0.05, 0.05, 0.05, 1.0));
-    setColour (Slider::textBoxHighlightColourId, Colour (0xaa555555));
-    setColour (Slider::textBoxOutlineColourId, Colour::fromFloatRGBA(0.3, 0.3, 0.3, 0.5));
-    
-    setColour (Slider::trackColourId, Colour::fromFloatRGBA(0.1, 0.4, 0.6, 0.8));
-    setColour (Slider::thumbColourId, Colour::fromFloatRGBA(0.5, 0.4, 0.6, 0.9));
-    //setColour (Slider::thumbColourId, Colour::fromFloatRGBA(0.2, 0.5, 0.7, 1.0));
-    setColour (Slider::rotarySliderFillColourId, Colour::fromFloatRGBA(0.5, 0.4, 0.6, 0.9));
-    
-    setColour (TabbedButtonBar::tabOutlineColourId, Colour::fromFloatRGBA(0.3, 0.3, 0.3, 0.6));
-    setColour (TabbedComponent::outlineColourId, Colour::fromFloatRGBA(0.2, 0.2, 0.2, 0.5));
-
-
-    
-    setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.15, 0.15, 0.15, 0.7));
-    setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.3, 0.3, 0.3, 0.5));
-
-    setColour (BubbleComponent::backgroundColourId, Colour::fromFloatRGBA(0.25, 0.25, 0.25, 1.0));
-    setColour (BubbleComponent::outlineColourId, Colour::fromFloatRGBA(0.4, 0.4, 0.4, 0.5));
-    //setColour (TooltipWindow::textColourId, Colour(0xeecccccc));
-    setColour (TooltipWindow::textColourId, Colour(0xee222222));
-    setColour (TooltipWindow::backgroundColourId, Colour(0xeeffff99));
-
-    setColour (PopupMenu::backgroundColourId, Colour::fromFloatRGBA(0.2, 0.2, 0.2, 1.0));
-    setColour (PopupMenu::highlightedBackgroundColourId, Colour::fromFloatRGBA(0.35, 0.35, 0.4, 1.0));
-
-    setColour (SidePanel::backgroundColour, Colour::fromFloatRGBA(0.17, 0.17, 0.17, 1.0));
-
-
-    //setColour (SonoDrawableButton::overOverlayColourId, Colour::fromFloatRGBA(0.8, 0.8, 0.8, 0.08));
-    //setColour (SonoDrawableButton::downOverlayColourId, Colour::fromFloatRGBA(0.8, 0.8, 0.8, 0.3));
-
-    setColour (DrawableButton::textColourId, Colour (0xffb9b9b9));
-    setColour (DrawableButton::textColourOnId, Colour (0xffe9e9e9));
-
-    //setColour (DrawableButton::backgroundColourId, Colour (0xffb9b9b9));
-    setColour (DrawableButton::backgroundOnColourId, Colour::fromFloatRGBA(0.5, 0.4, 0.6, 0.8));
-
-    //setColour (ConfigurationRowView::backgroundColourId, Colour::fromFloatRGBA(0.05, 0.05, 0.05, 1.0));
-    //setColour (ConfigurationRowView::selectedBackgroundColourId, Colour::fromFloatRGBA(0.15, 0.15, 0.15, 1.0));
-
-    setColour(ToggleButton::tickColourId, Colour::fromFloatRGBA(0.4, 0.8, 1.0, 1.0));
-    
-    setColour (DirectoryContentsDisplayComponent::highlightColourId, Colour::fromFloatRGBA(0.1, 0.4, 0.6, 0.9));
-    setColour (DirectoryContentsDisplayComponent::textColourId, Colour (0xffe9e9e9));
-    // setColour (Label::textColourId, Colour (0xffe9e9e9));
-
-    //myFont = Typeface::createSystemTypefaceFor (BinaryData::DejaVuSans_ttf, BinaryData::DejaVuSans_ttfSize);
-    //setDefaultSansSerifTypefaceName("Gill Sans");
-    //setDefaultSansSerifTypefaceName("Arial Unicode MS");
-    //setDefaultSansSerifTypefaceName(myFont.getTypefaceName());
-
-    //myFont = Typeface::createSystemTypefaceFor (BinaryData::GillSans_ttc, BinaryData::GillSans_ttcSize);
     myFont = Font(16 * fontScale);
-    
 
     if (auto * deflnf = dynamic_cast<CustomLookAndFeel*>(&LookAndFeel::getDefaultLookAndFeel())) {
         setLanguageCode(deflnf->languageCode);
@@ -162,22 +133,92 @@ void CustomLookAndFeel::drawCallOutBoxBackground (CallOutBox& box, Graphics& g,
 
 int CustomLookAndFeel::getTabButtonBestWidth (TabBarButton& button, int depth)
 {
-    return 250; // 120;
+    // equal share of the bar, so tabs always span its full width (as in the settings panel)
+    auto& bar = button.getTabbedButtonBar();
+    const int length = bar.isVertical() ? bar.getHeight() : bar.getWidth();
+    const int numTabs = jmax(1, bar.getNumTabs());
+    const int share = length / numTabs;
+    // the last one takes the rounding remainder, so the tabs end exactly at the bar's edge
+    return jmax(60, button.getIndex() == numTabs - 1 ? length - share * (numTabs - 1) : share);
+}
+
+juce::Rectangle<float> CustomLookAndFeel::getTabShapeBounds (const TabBarButton& button)
+{
+    // flush with the content edge on both ends, with a small gap between tabs
+    auto& bar = button.getTabbedButtonBar();
+    const auto orientation = bar.getOrientation();
+    auto bounds = button.getActiveArea().toFloat();
+    if (button.getIndex() < bar.getNumTabs() - 1)
+    {
+        const float gap = 3.0f;
+        if (bar.isVertical()) bounds.removeFromBottom (gap); else bounds.removeFromRight (gap);
+    }
+    if (orientation == TabbedButtonBar::TabsAtTop)    bounds.removeFromTop (1.0f);
+    if (orientation == TabbedButtonBar::TabsAtBottom) bounds.removeFromBottom (1.0f);
+    if (orientation == TabbedButtonBar::TabsAtLeft)   bounds.removeFromLeft (1.0f);
+    if (orientation == TabbedButtonBar::TabsAtRight)  bounds.removeFromRight (1.0f);
+    return bounds;
+}
+
+FramedTabs::FramedTabs (Colour surroundings)
+    : TabbedComponent (TabbedButtonBar::TabsAtTop), outside (surroundings)
+{
+    setOutline (0); // drawn below, together with the front tab
+    setIndent (0);
+}
+
+void FramedTabs::paintOverChildren (Graphics& g)
+{
+    const int depth = getTabBarDepth();
+    auto& bar = getTabbedButtonBar();
+    auto* front = bar.getTabButton (bar.getCurrentTabIndex());
+    if (depth <= 0 || front == nullptr)
+        return; // no tab bar: no frame either
+
+    const float radius = 6.0f, corner = 5.0f;
+    const auto frame = getLocalBounds().toFloat().reduced (0.5f);
+    const float left = frame.getX(), right = frame.getRight(), bottom = frame.getBottom();
+    const float line = (float) depth - 0.5f; // under the other tabs, open under the front one
+    const auto tab = CustomLookAndFeel::getTabShapeBounds (*front)
+                         .translated ((float) (front->getX() + bar.getX()), (float) (front->getY() + bar.getY()))
+                         .reduced (0.5f, 0.0f).withTrimmedTop (0.5f);
+
+    // the page fills its corners: cover what is outside the rounding
+    Path corners;
+    for (const bool atLeft : { true, false })
+    {
+        const float x = atLeft ? left : right, outer = atLeft ? x - 0.5f : x + 0.5f, inner = atLeft ? x + radius : x - radius;
+        corners.startNewSubPath (outer, bottom + 0.5f);
+        corners.lineTo (outer, bottom - radius);
+        corners.lineTo (x, bottom - radius);
+        corners.quadraticTo (x, bottom, inner, bottom);
+        corners.lineTo (inner, bottom + 0.5f);
+        corners.closeSubPath();
+    }
+    g.setColour (outside);
+    g.fillPath (corners);
+
+    // one closed outline around the front tab and the page, so there are no joins
+    Path outline;
+    outline.startNewSubPath (tab.getRight(), line);
+    outline.lineTo (right, line);
+    outline.lineTo (right, bottom - radius);
+    outline.quadraticTo (right, bottom, right - radius, bottom);
+    outline.lineTo (left + radius, bottom);
+    outline.quadraticTo (left, bottom, left, bottom - radius);
+    outline.lineTo (left, line);
+    outline.lineTo (tab.getX(), line);
+    outline.lineTo (tab.getX(), tab.getY() + corner);
+    outline.quadraticTo (tab.getX(), tab.getY(), tab.getX() + corner, tab.getY());
+    outline.lineTo (tab.getRight() - corner, tab.getY());
+    outline.quadraticTo (tab.getRight(), tab.getY(), tab.getRight(), tab.getY() + corner);
+    outline.closeSubPath();
+    g.setColour (findColour (TabbedButtonBar::tabOutlineColourId));
+    g.strokePath (outline, PathStrokeType (1.0f));
 }
 
 int CustomLookAndFeel::getTabButtonSpaceAroundImage() {
     return 0;
-}
-
-static Colour getTabBackgroundColour (TabBarButton& button)
-{
-    
-    const Colour bkg (button.findColour (TabbedComponent::backgroundColourId).contrasting (0.15f));
-
-    if (button.isFrontTab())
-        return bkg.overlaidWith (Colours::yellow.withAlpha (0.8f));
-
-    return bkg;
 }
 
 Rectangle<int> CustomLookAndFeel::getTabButtonExtraComponentBounds (const TabBarButton& button, Rectangle<int>& textArea, Component& comp)
@@ -262,63 +303,48 @@ void CustomLookAndFeel::createTabTextLayout (const TabBarButton& button, float l
 
 void CustomLookAndFeel::drawTabButton (TabBarButton& button, Graphics& g, bool isMouseOver, bool isMouseDown)
 {
-    const Rectangle<int> activeArea (button.getActiveArea());
-    
-    const TabbedButtonBar::Orientation o = button.getTabbedButtonBar().getOrientation();
-    
-    const Colour bkg (button.getTabBackgroundColour());
-    const Colour selcol = Colour::fromFloatRGBA(0.0f, 0.2f, 0.4f, 1.0f);
+    using namespace PaulXStretchColours;
+    const auto orientation = button.getTabbedButtonBar().getOrientation();
+    const bool selected = button.isFrontTab();
+    auto& bar = button.getTabbedButtonBar();
 
-    // DBG("Sono draw tab button");
-    
-    
-    if (button.getToggleState() && bkg != Colours::black)
+    // the front tab takes the colour of its content page so the two read as one surface
+    const auto* framed = dynamic_cast<FramedTabs*>(bar.getParentComponent());
+    Colour background = selected ? bar.getTabBackgroundColour(button.getIndex())
+                                 : framed != nullptr ? framed->outside.interpolatedWith(panel, 0.5f) : raised;
+    if (!selected && (isMouseOver || isMouseDown))
+        background = background.brighter(isMouseDown ? 0.16f : 0.08f);
+
+    // round only the outer corners (the side away from the tab content), keep the edge touching the content square
+    const auto bounds = getTabShapeBounds(button);
+    const bool atTop = orientation == TabbedButtonBar::TabsAtTop, atBottom = orientation == TabbedButtonBar::TabsAtBottom;
+    const bool atLeft = orientation == TabbedButtonBar::TabsAtLeft, atRight = orientation == TabbedButtonBar::TabsAtRight;
+    const float corner = 5.0f;
+    Path tabShape;
+    tabShape.addRoundedRectangle(bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(), corner, corner,
+                                 atTop || atLeft,      // top-left
+                                 atTop || atRight,     // top-right
+                                 atBottom || atLeft,   // bottom-left
+                                 atBottom || atRight); // bottom-right
+    g.setColour(background);
+    g.fillPath(tabShape);
+
+    if (selected && atTop && framed == nullptr) // FramedTabs draws it as part of its frame
     {
-        //g.setColour (bkg);
-        g.setColour (selcol);
-    }
-    else
-    {
-        
-        Point<int> p1, p2;
-        
-        switch (o)
-        {
-            case TabbedButtonBar::TabsAtBottom:   p1 = activeArea.getBottomLeft(); p2 = activeArea.getTopLeft();    break;
-            case TabbedButtonBar::TabsAtTop:      p1 = activeArea.getTopLeft();    p2 = activeArea.getBottomLeft(); break;
-            case TabbedButtonBar::TabsAtRight:    p1 = activeArea.getTopRight();   p2 = activeArea.getTopLeft();    break;
-            case TabbedButtonBar::TabsAtLeft:     p1 = activeArea.getTopLeft();    p2 = activeArea.getTopRight();   break;
-            default:                              jassertfalse; break;
-        }
-
-        g.setColour(isMouseDown ? bkg.brighter(0.1) : bkg);
-
-        //g.setGradientFill (ColourGradient (bkg.darker (0.1f), (float) p1.x, (float) p1.y,
-        //                                   bkg.darker (0.5f),   (float) p2.x, (float) p2.y, false));
+        // outline the left, top and right edges; the open bottom joins the content frame
+        const auto o = bounds.reduced(0.5f, 0.0f).withTrimmedTop(0.5f);
+        Path outline;
+        outline.startNewSubPath(o.getX(), o.getBottom());
+        outline.lineTo(o.getX(), o.getY() + corner);
+        outline.quadraticTo(o.getX(), o.getY(), o.getX() + corner, o.getY());
+        outline.lineTo(o.getRight() - corner, o.getY());
+        outline.quadraticTo(o.getRight(), o.getY(), o.getRight(), o.getY() + corner);
+        outline.lineTo(o.getRight(), o.getBottom());
+        g.setColour(bar.findColour(TabbedButtonBar::tabOutlineColourId));
+        g.strokePath(outline, PathStrokeType(1.0f));
     }
 
-    Rectangle<int> p (activeArea.reduced(1));
-
-    g.fillRect (p);
-
-    //g.fillRect (activeArea);
-   
-#if 0
-    g.setColour (button.findColour (TabbedButtonBar::tabOutlineColourId));
-    
-    Rectangle<int> r (activeArea);
-    
-    if (o != TabbedButtonBar::TabsAtBottom)   g.fillRect (r.removeFromTop (1));
-    if (o != TabbedButtonBar::TabsAtTop)      g.fillRect (r.removeFromBottom (1));
-    if (o != TabbedButtonBar::TabsAtRight)    g.fillRect (r.removeFromLeft (1));
-    if (o != TabbedButtonBar::TabsAtLeft)     g.fillRect (r.removeFromRight (1));
-#endif
-
-
-    const float alpha = button.isEnabled() ? ((isMouseOver || isMouseDown) ? 1.0f : 0.8f) : 0.3f;
-    
-    Colour col (bkg.contrasting().withMultipliedAlpha (alpha));
-    
+    Colour col = selected ? accent : mutedText;
     if (TabbedButtonBar* bar = button.findParentComponentOfClass<TabbedButtonBar>())
     {
         TabbedButtonBar::ColourIds colID = button.isFrontTab() ? TabbedButtonBar::frontTextColourId
@@ -330,6 +356,9 @@ void CustomLookAndFeel::drawTabButton (TabBarButton& button, Graphics& g, bool i
             col = findColour (colID);
     }
     
+    if (!button.isEnabled())
+        col = col.withMultipliedAlpha(0.5f);
+
     const Rectangle<float> area (button.getTextArea().toFloat());
     
     float length = area.getWidth();
@@ -343,7 +372,7 @@ void CustomLookAndFeel::drawTabButton (TabBarButton& button, Graphics& g, bool i
     
     AffineTransform t;
     
-    switch (o)
+    switch (orientation)
     {
         case TabbedButtonBar::TabsAtLeft:   t = t.rotated (float_Pi * -0.5f).translated (area.getX(), area.getBottom()); break;
         case TabbedButtonBar::TabsAtRight:  t = t.rotated (float_Pi *  0.5f).translated (area.getRight(), area.getY()); break;
@@ -356,74 +385,23 @@ void CustomLookAndFeel::drawTabButton (TabBarButton& button, Graphics& g, bool i
     textLayout.draw (g, Rectangle<float> (length, depth));
 }
 
-/*
-void CustomLookAndFeel::drawTabButton (TabBarButton& button, Graphics& g, bool isMouseOver, bool isMouseDown)
-{
-    const Rectangle<int> activeArea (button.getActiveArea());
-
-    const Colour bkg (getTabBackgroundColour (button));
-
-    g.setGradientFill (ColourGradient (bkg.brighter (0.1f), 0, (float) activeArea.getY(),
-                                       bkg.darker (0.1f), 0, (float) activeArea.getBottom(), false));
-    g.fillRect (activeArea);
-
-    g.setColour (button.findColour (TabbedComponent::backgroundColourId).darker (0.3f));
-    g.drawRect (activeArea);
-
-    const float alpha = button.isEnabled() ? ((isMouseOver || isMouseDown) ? 1.0f : 0.8f) : 0.3f;
-    const Colour col (bkg.contrasting().withMultipliedAlpha (alpha));
-
-    TextLayout textLayout;
-    LookAndFeel_V3::createTabTextLayout (button, (float) activeArea.getWidth(), (float) activeArea.getHeight(), col, textLayout);
-
-    textLayout.draw (g, button.getTextArea().toFloat());
-}
-*/
-
 void CustomLookAndFeel::drawTabbedButtonBarBackground (TabbedButtonBar&, Graphics&) {}
 
 void CustomLookAndFeel::drawTabAreaBehindFrontButton (TabbedButtonBar& bar, Graphics& g, const int w, const int h)
 {
-    const float shadowSize = 0.15f;
-    
-    Rectangle<int> shadowRect, line;
-    ColourGradient gradient (Colours::black.withAlpha (bar.isEnabled() ? 0.08f : 0.04f), 0, 0,
-                             Colours::transparentBlack, 0, 0, false);
-    
+    if (dynamic_cast<FramedTabs*> (bar.getParentComponent()) != nullptr)
+        return; // part of its frame
+    // baseline between the tabs and the content; the front tab is painted over it, leaving it open there
+    Rectangle<int> line;
     switch (bar.getOrientation())
     {
-        case TabbedButtonBar::TabsAtLeft:
-            gradient.point1.x = (float) w;
-            gradient.point2.x = w * (1.0f - shadowSize);
-            shadowRect.setBounds ((int) gradient.point2.x, 0, w - (int) gradient.point2.x, h);
-            line.setBounds (w - 1, 0, 1, h);
-            break;
-            
-        case TabbedButtonBar::TabsAtRight:
-            gradient.point2.x = w * shadowSize;
-            shadowRect.setBounds (0, 0, (int) gradient.point2.x, h);
-            line.setBounds (0, 0, 1, h);
-            break;
-            
-        case TabbedButtonBar::TabsAtTop:
-            gradient.point1.y = (float) h;
-            gradient.point2.y = h * (1.0f - shadowSize);
-            shadowRect.setBounds (0, (int) gradient.point2.y, w, h - (int) gradient.point2.y);
-            line.setBounds (0, h - 1, w, 1);
-            break;
-            
-        case TabbedButtonBar::TabsAtBottom:
-            gradient.point2.y = h * shadowSize;
-            shadowRect.setBounds (0, 0, w, (int) gradient.point2.y);
-            line.setBounds (0, 0, w, 1);
-            break;
-            
+        case TabbedButtonBar::TabsAtLeft:   line.setBounds (w - 1, 0, 1, h); break;
+        case TabbedButtonBar::TabsAtRight:  line.setBounds (0, 0, 1, h); break;
+        case TabbedButtonBar::TabsAtTop:    line.setBounds (0, h - 1, w, 1); break;
+        case TabbedButtonBar::TabsAtBottom: line.setBounds (0, 0, w, 1); break;
         default: break;
     }
-    
-    g.setGradientFill (gradient);
-    g.fillRect (shadowRect.expanded (2, 2));
-    
+
     g.setColour (bar.findColour (TabbedButtonBar::tabOutlineColourId));
     g.fillRect (line);
 }
@@ -677,7 +655,7 @@ void CustomLookAndFeel::drawFileBrowserRow (Graphics& g, int width, int height,
                           Justification::centredLeft, 1);
 
         g.setFont (myFont.withHeight(height * 0.6f));
-        g.setColour (Colours::darkgrey);
+        g.setColour (PaulXStretchColours::mutedText);
 
         if (! isDirectory)
         {
@@ -829,25 +807,30 @@ void CustomLookAndFeel::drawTickBox (Graphics& g, Component& component,
                                   const bool isButtonDown)
 {
     const float boxSize = w * 1.0f;
-
-
-    g.setColour (component.findColour (TextEditor::focusedOutlineColourId));
-    g.drawRect (x, y + (h - boxSize) * 0.5f, boxSize, boxSize);
+    const Rectangle<float> box (x, y + (h - boxSize) * 0.5f, boxSize, boxSize);
+    const auto tickColour = isEnabled ? component.findColour(ToggleButton::tickColourId) : Colours::grey;
 
     if (ticked)
     {
+        g.setColour(PaulXStretchColours::accentPanel);
+        g.fillRoundedRectangle(box.reduced(0.5f), 3.0f);
+    }
+
+    const auto outline = ticked || isMouseOverButton ? tickColour : PaulXStretchColours::border;
+    g.setColour(outline);
+    g.drawRoundedRectangle(box.reduced(0.5f), 3.0f, 1.0f);
+
+    if (ticked)
+    {
+        // crisp check: two straight strokes with a sharp joint, sized to the box (stroke width not scaled)
+        const auto r = box.reduced(boxSize * 0.24f);
         Path tick;
-        tick.startNewSubPath (1.5f, 3.0f);
-        tick.lineTo (3.0f, 6.0f);
-        tick.lineTo (6.0f, 0.0f);
+        tick.startNewSubPath (r.getX(),                        r.getY() + r.getHeight() * 0.55f);
+        tick.lineTo          (r.getX() + r.getWidth() * 0.38f, r.getBottom() - r.getHeight() * 0.08f);
+        tick.lineTo          (r.getRight(),                    r.getY() + r.getHeight() * 0.08f);
 
-        
-        g.setColour (isEnabled ? component.findColour(ToggleButton::tickColourId) : Colours::grey);
-
-        const AffineTransform trans (AffineTransform::scale (w / 9.0f, h / 9.0f)
-                                     .translated (x+2, y+1));
-
-        g.strokePath (tick, PathStrokeType (2.5f), trans);
+        g.setColour (tickColour);
+        g.strokePath (tick, PathStrokeType (jmax(1.5f, boxSize * 0.11f), PathStrokeType::mitered, PathStrokeType::square));
     }
 }
 
@@ -1047,7 +1030,7 @@ void CustomLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int width, 
         auto isTwoVal   = (style == Slider::SliderStyle::TwoValueVertical   || style == Slider::SliderStyle::TwoValueHorizontal);
         auto isThreeVal = (style == Slider::SliderStyle::ThreeValueVertical || style == Slider::SliderStyle::ThreeValueHorizontal);
         
-        auto trackWidth = jmin (10.0f, slider.isHorizontal() ? height * 0.25f : width * 0.25f);
+        auto trackWidth = jmin (4.0f, slider.isHorizontal() ? height * 0.2f : width * 0.2f);
         
         Point<float> startPoint (slider.isHorizontal() ? x : x + width * 0.5f,
                                  slider.isHorizontal() ? y + height * 0.5f : height + y);
@@ -1055,12 +1038,52 @@ void CustomLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int width, 
         Point<float> endPoint (slider.isHorizontal() ? width + x : startPoint.x,
                                slider.isHorizontal() ? startPoint.y : y);
         
+        // snap points (set by the slider as a property) become small rounded breaks in a horizontal track
+        std::vector<float> breaks;
+        if (slider.isHorizontal() && !isTwoVal && !isThreeVal)
+            if (auto* pts = slider.getProperties()["snapPoints"].getArray())
+                for (auto& v : *pts)
+                {
+                    const float bx = (float) slider.getPositionOfValue ((double) v);
+                    if (bx > startPoint.x + 3.0f && bx < endPoint.x - 3.0f) // the ends are already rounded
+                        breaks.push_back (bx);
+                }
+        std::sort (breaks.begin(), breaks.end());
+        const float halfGap = trackWidth * 0.5f + 1.5f; // rounded caps reach trackWidth/2, leaving a ~3px gap
+
+        // strokes the track from x0 to x1 as segments split at the breaks
+        auto strokeSegments = [&] (float x0, float x1, Colour colour)
+        {
+            if (x1 <= x0) return;
+            Path p;
+            float segStart = x0;
+            for (float bx : breaks)
+            {
+                if (bx <= x0 || bx >= x1) continue;
+                if (bx - halfGap > segStart) { p.startNewSubPath (segStart, startPoint.y); p.lineTo (bx - halfGap, startPoint.y); }
+                segStart = bx + halfGap;
+            }
+            if (x1 > segStart) { p.startNewSubPath (segStart, startPoint.y); p.lineTo (x1, startPoint.y); }
+            g.setColour (colour);
+            g.strokePath (p, { trackWidth, PathStrokeType::curved, PathStrokeType::rounded });
+        };
+
+        if (! breaks.empty())
+        {
+            strokeSegments (startPoint.x, endPoint.x, slider.findColour (Slider::backgroundColourId));
+            strokeSegments (startPoint.x, sliderPos, slider.findColour (Slider::trackColourId));
+            g.setColour (slider.findColour (Slider::thumbColourId));
+            g.fillEllipse (Rectangle<float> ((float) getSliderThumbRadius (slider), (float) getSliderThumbRadius (slider))
+                               .withCentre ({ sliderPos, startPoint.y }));
+            return;
+        }
+
         Path backgroundTrack;
         backgroundTrack.startNewSubPath (startPoint);
         backgroundTrack.lineTo (endPoint);
         g.setColour (slider.findColour (Slider::backgroundColourId));
         g.strokePath (backgroundTrack, { trackWidth, PathStrokeType::curved, PathStrokeType::rounded });
-        
+
         Path valueTrack;
         Point<float> minPoint, maxPoint, thumbPoint;
         

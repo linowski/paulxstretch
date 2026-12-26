@@ -39,6 +39,7 @@ struct ProcessParameters
 		compressor.power=0.0f;
 
 		filter.stop=false;
+		filter.tame=0.0f;
 		filter.low=0.0f;
 		filter.high=22000.0f;
 		filter.hdamp=0.0f;
@@ -52,6 +53,8 @@ struct ProcessParameters
 		
 		tonal_vs_noise.preserve=0.5f;
 		tonal_vs_noise.bandwidth=0.9f;
+
+		smear = 1.0f;
 	};
 	~ProcessParameters(){
 	};
@@ -85,6 +88,7 @@ struct ProcessParameters
 		REALTYPE low,high;
 		REALTYPE hdamp;
 		bool stop;
+		REALTYPE tame; // 0..1: how strongly narrow peaks (whistles, ringing, thin harmonics) are softened
 	}filter;    
 
 	struct{
@@ -102,6 +106,10 @@ struct ProcessParameters
 		REALTYPE preserve;
 		REALTYPE bandwidth;
 	}tonal_vs_noise;
+
+	// phase randomness of the resynthesis: 1 = classic PaulStretch (fully random phases),
+	// 0 = phase-coherent (phase vocoder), in between = partially randomised
+	REALTYPE smear;
 
 	//FreeEdit free_filter;
 	//FreeEdit stretch_multiplier;
@@ -165,7 +173,9 @@ struct ProcessParameters
 			filter.low == other.filter.low &&
 			filter.stop == other.filter.stop &&
 			ratiomix.ratiolevels == other.ratiomix.ratiolevels &&
-			ratiomix.ratios == other.ratiomix.ratios;
+			ratiomix.ratios == other.ratiomix.ratios &&
+			filter.tame == other.filter.tame &&
+			smear == other.smear;
 	}
 };
 
@@ -453,6 +463,48 @@ inline void spectrum_do_filter(const ProcessParameters& pars, int nfreq, double 
 		freq2[i] = freq1[i] * a*dmp;
 		dmp *= dmprap + 1e-8f;
 	};
+
+	if (pars.filter.tame > 0.001f && nfreq > 8)
+	{
+		// Tame resonances: compare each bin with the average of its neighbourhood (about 1/4 octave wide,
+		// so the width follows the frequency) and softly pull down bins that stick out above it.
+		// Broad tone colour is left alone; narrow peaks are reduced. The amount sets both how far a bin
+		// must stick out (from ~+8 dB down to ~+1 dB) and how hard the excess is reduced (from none to ~7:1).
+		const REALTYPE amount = jlimit(0.0f, 1.0f, (float)pars.filter.tame);
+		// lowest background level: a quarter of the frame's mean. Modules like Harmonics leave exact zeros between
+		// their peaks; without a floor those peaks would have "no surroundings" and escape the taming entirely.
+		REALTYPE frameMean = 0.0f;
+		for (int i = 0; i < nfreq; i++)
+			frameMean += freq2[i];
+		frameMean /= (REALTYPE)nfreq;
+		const REALTYPE envFloor = frameMean * 0.25f;
+		const REALTYPE threshold = 2.5f - 1.35f * amount;
+		const REALTYPE exponent = 1.0f - 0.85f * amount;
+		thread_local std::vector<double> prefix;
+		prefix.assign((size_t)nfreq + 1, 0.0);
+		for (int i = 0; i < nfreq; i++)
+			prefix[(size_t)i + 1] = prefix[(size_t)i] + freq2[i];
+		for (int i = 1; i < nfreq; i++)
+		{
+			// Background level around bin i: the average of the neighbourhood, leaving out a guard band of +-2 bins.
+			// A tone's energy spreads over a few bins (the analysis window's main lobe); including them would let a
+			// strong peak raise its own reference and escape the taming.
+			const int guard = 2;
+			const int w = jmax(guard + 3, (int)(i * 0.09f));
+			const int l0 = jmax(0, i - w), l1 = i - guard - 1;               // left side  [l0, l1]
+			const int r0 = i + guard + 1, r1 = jmin(nfreq - 1, i + w);       // right side [r0, r1]
+			double sum = 0.0;
+			int count = 0;
+			if (l1 >= l0) { sum += prefix[(size_t)l1 + 1] - prefix[(size_t)l0]; count += l1 - l0 + 1; }
+			if (r1 >= r0) { sum += prefix[(size_t)r1 + 1] - prefix[(size_t)r0]; count += r1 - r0 + 1; }
+			if (count == 0)
+				continue;
+			const REALTYPE env = jmax((REALTYPE)(sum / count), envFloor);
+			const REALTYPE limit = env * threshold;
+			if (freq2[i] > limit && limit > 0.0f)
+				freq2[i] = limit * std::pow(freq2[i] / limit, exponent); // soft knee on the excess
+		}
+	}
 };
 
 inline void spectrum_do_free_filter(shared_envelope& env, int nfreq, double samplerate,

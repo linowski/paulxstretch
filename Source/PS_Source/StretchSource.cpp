@@ -26,6 +26,7 @@ StretchAudioSource::StretchAudioSource(int initialnumoutchans,
 	m_resampler = std::make_unique<WDL_Resampler>(4*65536);
 	m_resampler_outbuf.resize(1024*1024);
 	m_inputfile = std::make_unique<AInputS>(m_afm);
+	m_dry_mix_input = std::make_unique<AInputS>(m_afm);
 	for (int i = 0; i < enab_pars.size(); ++i)
 	{
 		m_specproc_order.emplace_back((SpectrumProcessType)i, enab_pars[i]);
@@ -46,6 +47,9 @@ void StretchAudioSource::prepareToPlay(int samplesPerBlockExpected, double sampl
 {
 	m_outsr = sampleRate;
 	m_vol_smoother.reset(sampleRate, 0.5);
+	m_vol_smoother.setCurrentAndTargetValue(Decibels::decibelsToGain(m_main_volume));
+	m_wet_mix.reset(sampleRate, 0.02);
+	m_dry_mix_needs_seek = true;
 	m_lastplayrate = -1.0;
 	m_stop_play_requested = false;
 	m_output_counter = 0;
@@ -54,6 +58,7 @@ void StretchAudioSource::prepareToPlay(int samplesPerBlockExpected, double sampl
 	m_firstbuffer = true;
 	m_output_has_begun = false;
 	m_drypreviewbuf.setSize(m_num_outchans, 65536);
+	m_dry_mix_samples.resize(jmax(2048, samplesPerBlockExpected) * m_num_outchans);
 	initObjects();
 	
 }
@@ -144,6 +149,13 @@ void StretchAudioSource::setAudioBufferAsInputSource(AudioBuffer<float>* buf, in
 {
 	ScopedLock locker(m_cs);
 	m_inputfile->setAudioBuffer(buf, sr, len);
+	m_dry_mix_input->setAudioBuffer(m_inputfile->getAudioBuffer(), sr, len, false);
+	m_dry_mix_position = m_playrange.getStart();
+	m_dry_mix_needs_seek = true;
+	m_firstbuffer = true;
+	m_stretchoutringbuf.clear();
+	m_resampler->Reset();
+	m_resampler->SetRates(sr, m_outsr);
 	m_seekpos = 0.0;
     m_audiobuffer_is_source = true;
 	m_curfile = URL();
@@ -158,7 +170,7 @@ void StretchAudioSource::setMainVolume(double decibels)
 		return;
 	if (m_cs.tryEnter())
 	{
-		m_main_volume = jlimit(-144.0, 12.0, decibels);
+		m_main_volume = jlimit(-144.0, 60.0, decibels); // main volume (max +12) plus optional source normalization gain
 		++m_param_change_count;
 		m_cs.exit();
 	}
@@ -224,7 +236,11 @@ void StretchAudioSource::setPreviewDry(bool b)
 	{
 		m_resampler->Reset();
 		if (m_preview_dry == true && b == false && m_inputfile->info.nsamples>0)
+		{
 			m_resampler->SetRates(m_inputfile->info.samplerate, m_outsr);
+			m_dry_mix_position = getInfilePositionPercent();
+			m_dry_mix_needs_seek = true;
+		}
 		m_preview_dry = b;
 		++m_param_change_count;
 		m_cs.exit();
@@ -251,6 +267,13 @@ void StretchAudioSource::setDryPlayrate(double rate)
 double StretchAudioSource::getDryPlayrate() const
 {
 	return m_dryplayrate;
+}
+
+void StretchAudioSource::setWetMix(float wetFraction)
+{
+	const ScopedTryLock lock(m_cs);
+	if (lock.isLocked())
+		m_wet_mix.setTargetValue(wetFraction);
 }
 
 
@@ -448,12 +471,14 @@ void StretchAudioSource::getNextAudioBlock(const AudioSourceChannelInfo & buffer
 	}
 	
 	bool source_ended = m_inputfile->hasEnded();
+	const bool mixDry = prepareDryMix(bufferToFill.numSamples);
 	double samplelimit = 16384.0;
 	if (m_clip_output == true)
 		samplelimit = 1.0;
 	for (int i = 0; i < bufferToFill.numSamples; ++i)
 	{
 		double smoothed_gain = m_vol_smoother.getNextValue();
+		const double wetGain = mixDry ? m_wet_mix.getNextValue() : 1.0;
 		double mixed = 0.0;
 		for (int j = 0; j < outbufchans; ++j)
 		{
@@ -465,6 +490,8 @@ void StretchAudioSource::getNextAudioBlock(const AudioSourceChannelInfo & buffer
 				double outsample2 = m_xfadetask.buffer.getSample(j, m_xfadetask.counter);
 				outsample = xfadegain * outsample + (1.0 - xfadegain)*outsample2;
 			}
+			if (mixDry)
+				outsample = wetGain * outsample + (1.0 - wetGain) * m_dry_mix_samples[i*m_num_outchans + j];
 			outarrays[j][i + offset] = jlimit(-samplelimit,samplelimit , outsample * smoothed_gain);
 			mixed += outsample;
 		}
@@ -523,6 +550,10 @@ String StretchAudioSource::setAudioFile(const URL & url)
 	ScopedLock locker(m_cs);
 	if (m_inputfile->openAudioFile(url))
 	{
+		if (!m_dry_mix_input->openAudioFile(url))
+			m_dry_mix_input->close();
+		m_dry_mix_position = m_playrange.getStart();
+		m_dry_mix_needs_seek = true;
 		m_curfile = url;
 		m_firstbuffer = true;
         m_audiobuffer_is_source = false;
@@ -596,20 +627,77 @@ void StretchAudioSource::initObjects()
 
 void StretchAudioSource::playDrySound(const AudioSourceChannelInfo & bufferToFill)
 {
-	auto bufs = bufferToFill.buffer->getArrayOfWritePointers();
-	double maingain = Decibels::decibelsToGain(m_main_volume);
-	m_inputfile->setXFadeLenSeconds(m_loopxfadelen);
+	resampleDryInput(*m_inputfile, *m_resampler, bufferToFill.numSamples, m_resampler_outbuf);
+	const auto output = bufferToFill.buffer->getArrayOfWritePointers();
+	const int channels = jmin(m_num_outchans, bufferToFill.buffer->getNumChannels());
+	const double gain = Decibels::decibelsToGain(m_main_volume);
+	for (int frame = 0; frame < bufferToFill.numSamples; ++frame)
+		for (int channel = 0; channel < channels; ++channel)
+			output[channel][frame + bufferToFill.startSample] = gain * m_resampler_outbuf[frame*m_num_outchans + channel];
+}
+
+void StretchAudioSource::resampleDryInput(AInputS& input, WDL_Resampler& resampler, int frames,
+	std::vector<double>& samples)
+{
+	input.setXFadeLenSeconds(m_loopxfadelen);
+	resampler.SetRates(input.info.samplerate * m_dryplayrate, m_outsr);
 	double* rsinbuf = nullptr;
-	m_resampler->SetRates(m_inputfile->info.samplerate*m_dryplayrate, m_outsr);
-	int wanted = m_resampler->ResamplePrepare(bufferToFill.numSamples, m_num_outchans, &rsinbuf);
-	m_inputfile->readNextBlock(m_drypreviewbuf, wanted, m_num_outchans);
-	for (int i = 0; i < wanted; ++i)
-		for (int j = 0; j < m_num_outchans; ++j)
-			rsinbuf[i*m_num_outchans + j] = m_drypreviewbuf.getSample(j, i);
-	m_resampler->ResampleOut(m_resampler_outbuf.data(), wanted, bufferToFill.numSamples, m_num_outchans);
-	for (int i = 0; i < m_num_outchans; ++i)
-		for (int j = 0; j < bufferToFill.numSamples; ++j)
-			bufs[i][j + bufferToFill.startSample] = maingain * m_resampler_outbuf[j*m_num_outchans + i];
+	const int wanted = resampler.ResamplePrepare(frames, m_num_outchans, &rsinbuf);
+	if (wanted > m_drypreviewbuf.getNumSamples() || m_num_outchans != m_drypreviewbuf.getNumChannels())
+		m_drypreviewbuf.setSize(m_num_outchans, wanted);
+	input.readNextBlock(m_drypreviewbuf, wanted, m_num_outchans);
+	for (int frame = 0; frame < wanted; ++frame)
+		for (int channel = 0; channel < m_num_outchans; ++channel)
+			rsinbuf[frame*m_num_outchans + channel] = m_drypreviewbuf.getSample(channel, frame);
+	const int sampleCount = frames * m_num_outchans;
+	if (samples.size() < (size_t)sampleCount)
+		samples.resize(sampleCount);
+	const int produced = resampler.ResampleOut(samples.data(), wanted, frames, m_num_outchans);
+	std::fill(samples.begin() + produced * m_num_outchans, samples.begin() + sampleCount, 0.0);
+}
+
+bool StretchAudioSource::prepareDryMix(int frames)
+{
+	auto& input = *m_dry_mix_input;
+	if (input.info.nsamples <= 0 || input.info.samplerate <= 0)
+		return false;
+
+	const auto range = m_playrange;
+	const double position = jlimit(range.getStart(), range.getEnd(), m_dry_mix_position);
+	const bool looping = m_inputfile->isLooping();
+	const bool mixDry = m_wet_mix.getTargetValue() < 1.0f || m_wet_mix.isSmoothing();
+	if (mixDry)
+	{
+		if (input.isLooping() != looping)
+			input.setLoopEnabled(looping);
+		if (input.getActiveRange() != range)
+		{
+			input.setActiveRangeImpl(range);
+			m_dry_mix_needs_seek = true;
+		}
+		if (m_dry_mix_needs_seek || position != m_dry_mix_position)
+		{
+			input.seek(position, true);
+			m_dry_mix_resampler.Reset();
+			m_dry_mix_needs_seek = false;
+		}
+		resampleDryInput(input, m_dry_mix_resampler, frames, m_dry_mix_samples);
+	}
+	else
+		m_dry_mix_needs_seek = true;
+
+	// Keep the dry position current even when no dry samples are needed.
+	const double lengthSeconds = input.getLengthSeconds();
+	m_dry_mix_position = position + frames * m_dryplayrate / (m_outsr * lengthSeconds);
+	if (m_dry_mix_position >= range.getEnd())
+	{
+		const double crossfade = m_loopxfadelen / lengthSeconds;
+		const double loopStart = range.getStart() + (crossfade < range.getLength() ? crossfade : 0.0);
+		m_dry_mix_position = looping && loopStart < range.getEnd()
+			? loopStart + std::fmod(m_dry_mix_position - range.getEnd(), range.getEnd() - loopStart)
+			: range.getEnd();
+	}
+	return mixDry;
 }
 
 double StretchAudioSource::getLastSourcePositionPercent()
@@ -762,13 +850,36 @@ bool StretchAudioSource::isPaused() const
 	return m_pause_state > 0;
 }
 
+void StretchAudioSource::setPlayRangeAndSeek(Range<double> playrange, double pos)
+{
+	ScopedLock locker(m_cs);
+	m_playrange = playrange.isEmpty() ? Range<double>(0.0, 1.0) : playrange;
+	m_stream_end_reached = false;
+	m_inputfile->setActiveRangeAndSeek(m_playrange, pos);
+	seekPercent(pos); // resets the stretch output for the new position
+}
+
 void StretchAudioSource::seekPercent(double pos)
 {
 	ScopedLock locker(m_cs);
 	m_seekpos = pos;
-	//m_firstbuffer = true;
-	//m_resampler->Reset();
 	m_inputfile->seek(pos, true);
+	m_dry_mix_position = pos;
+	m_dry_mix_needs_seek = true;
+	m_firstbuffer = true;
+	m_stretchoutringbuf.clear();
+	m_resampler->Reset();
+	++m_param_change_count;
+}
+
+void StretchAudioSource::setReversePlay(bool b)
+{
+	if (m_inputfile->isReversed() == b)
+		return;
+	ScopedLock locker(m_cs);
+	m_inputfile->setReversePlay(b);
+	if (m_dry_mix_input)
+		m_dry_mix_input->setReversePlay(b);
 	++m_param_change_count;
 }
 

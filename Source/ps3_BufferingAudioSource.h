@@ -40,6 +40,10 @@ public:
     void releaseResources() override;
 
     void getNextAudioBlock (const AudioSourceChannelInfo&) override;
+    int readNextAudioBlock (const AudioSourceChannelInfo&);
+    bool isReadAheadEnabled() const { return readAheadEnabled; }
+    void setReadAheadEnabled (bool enabled);
+    void resetSource (const std::function<void()>& changeSource);
 
     void setNextReadPosition (int64 newPosition) override;
 
@@ -59,10 +63,12 @@ private:
     int numberOfSamplesToBuffer, numberOfChannels;
     AudioBuffer<float> buffer;
     CriticalSection bufferStartPosLock;
+    CriticalSection sourceReadLock;
     WaitableEvent bufferReadyEvent;
     std::atomic<int64> bufferValidStart { 0 }, bufferValidEnd { 0 }, nextPlayPos { 0 };
     double sampleRate = 0;
     bool wasSourceLooping = false, isPrepared = false, prefillBuffer;
+    std::atomic<bool> readAheadEnabled { true };
 
     bool readNextBufferChunk();
     void readBufferSection (int64 start, int length, int bufferOffset);

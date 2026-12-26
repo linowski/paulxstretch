@@ -1,5 +1,11 @@
 ### PaulXStretch - Plugin for extreme time stretching and other spectral processing of audio
 
+> **This is a modified fork of [PaulXStretch](https://github.com/essej/paulxstretch) by Jesse Chappell, maintained by Jakub Linowski (modified in 2026).** It is not the official version.
+>
+> Main differences: a redesigned interface, multiple waveform regions with separate exports, a Smear control for clearer stretching, reverse playback, a dry/wet mix, and a peak limiter.
+>
+> The official downloads linked below do not include these changes. To use this version, build it from source.
+
 This application/plugin is based on the PaulStretch algorithm. (Paul’s Extreme Time Stretch, originally developed by Nasca Octavian Paul), and specifically the PaulXStretch version from Xenakios. The UI has been updated and adapted for various screen sizes.
 
 PaulXStretch is only suitable for radical transformation of sounds. It is not suitable at all for subtle time or pitch corrections and such. Ambient music and sound design are probably the most suitable use cases. It can turn any short audio into an hours long ambient soundscape without batting an eye!

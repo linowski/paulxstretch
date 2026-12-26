@@ -27,7 +27,7 @@ class AInputS final : public InputS
 public:
     AInputS(AudioFormatManager* mana) : m_manager(mana)
 	{
-		m_readbuf.setSize(2, 65536*2);
+		m_readbuf.setSize(2, fileCacheSamples);
 		m_readbuf.clear();
 		m_crossfadebuf.setSize(2, 44100);
 		m_crossfadebuf.clear();
@@ -35,12 +35,18 @@ public:
 	}
     ~AInputS() {}
 
-	void setAudioBuffer(AudioBuffer<float>* buf, int samplerate, int len)
+	void setAudioBuffer(AudioBuffer<float>* buf, int samplerate, int len, bool copySamples = true)
 	{
 		ScopedLock locker(m_mutex);
         m_afreader = nullptr;
 		m_using_memory_buffer = true;
-		m_readbuf = *buf;
+		if (!copySamples)
+			m_readbuf.setDataToReferTo(buf->getArrayOfWritePointers(), buf->getNumChannels(), buf->getNumSamples());
+		else if (m_readbuf_is_shared)
+			m_readbuf = AudioBuffer<float>(*buf);
+		else
+			m_readbuf = *buf;
+		m_readbuf_is_shared = !copySamples;
 		info.nchannels = buf->getNumChannels();
 		info.nsamples = len;
 		info.samplerate = samplerate;
@@ -72,9 +78,17 @@ public:
             info.samplerate = (int)m_afreader->sampleRate;
             info.nchannels = m_afreader->numChannels;
             info.nsamples = m_afreader->lengthInSamples;
+			if (m_readbuf_is_shared)
+			{
+				m_readbuf = AudioBuffer<float>(info.nchannels, fileCacheSamples);
+				m_readbuf_is_shared = false;
+			}
 			if (m_readbuf.getNumChannels() < info.nchannels)
 			{
 				m_readbuf.setSize(info.nchannels, m_readbuf.getNumSamples());
+			}
+			if (m_crossfadebuf.getNumChannels() < info.nchannels)
+			{
 				m_crossfadebuf.setSize(info.nchannels, m_crossfadebuf.getNumSamples());
 			}
 			updateXFadeCache();
@@ -125,9 +139,13 @@ public:
             {
                 Range<int64_t> activerange((int64_t)(m_activerange.getStart()*info.nsamples), 
 					(int64_t)(m_activerange.getEnd()*info.nsamples+1));
-                Range<int64_t> possiblerange(pos, pos + m_readbuf.getNumSamples() + 0);
+                // cache the block ahead of the read direction (backwards when playing reversed),
+                // otherwise reverse playback would re-read the file for almost every sample
+                Range<int64_t> possiblerange = m_reverseplay
+                    ? Range<int64_t>(jmax<int64_t>(0, pos - m_readbuf.getNumSamples() + 1), pos + 1)
+                    : Range<int64_t>(pos, pos + m_readbuf.getNumSamples() + 0);
                 m_cached_file_range = activerange.getIntersectionWith(possiblerange);
-                m_afreader->read(&m_readbuf, 0, (int)m_cached_file_range.getLength(), pos, true, true);
+                m_afreader->read(&m_readbuf, 0, (int)m_cached_file_range.getLength(), m_cached_file_range.getStart(), true, true);
 				m_disk_read_count += m_cached_file_range.getLength()*m_afreader->numChannels;
 				return m_readbuf.getSample(ch, int(pos - m_cached_file_range.getStart()));
             }
@@ -136,6 +154,14 @@ public:
 		{
 			if (m_loop_enabled == false && playpos >= subt1)
 			{
+				return 0.0f;
+			}
+			if (m_reverseplay)
+			{
+				// reverse: no loop crossfade (the forward crossfade is built around the range end)
+				if (playpos >= subt0 && playpos < subt1)
+					return getSampleLambda(playpos, chan);
+				++m_silenceoutputted;
 				return 0.0f;
 			}
 			if (playpos >= subt0 && playpos <= subt1 - xfadelen)
@@ -233,8 +259,11 @@ public:
             {
 				if (m_reverseplay == false && m_currentsample == subsect_t1)
 					PlayRangeEndCallback(this);
-				else if (m_reverseplay == true && m_currentsample == subsect_t0)
+				else if (m_reverseplay == true && m_currentsample < subsect_t0)
+				{
+					m_currentsample = subsect_t0;
 					PlayRangeEndCallback(this);
+				}
             }
 		}
 		
@@ -283,6 +312,18 @@ public:
 		m_seekfade.length = 16384;
 		m_seekfade.requestedpos = pos;
 		
+	}
+
+	// Change the active range and the position together, at once. setActiveRange() fades for a moment while still
+	// reading the old range, so a position outside the old range would wrap back into it.
+	void setActiveRangeAndSeek(Range<double> rng, double pos)
+	{
+		ScopedLock locker(m_mutex);
+		m_seekfade.state = 0;
+		m_seekfade.counter = 0;
+		m_seekfade.requestedrange = Range<double>();
+		setActiveRangeImpl(rng);
+		seekImpl(pos);
 	}
 
 	std::pair<Range<double>,Range<double>> getCachedRangesNormalized()
@@ -375,6 +416,8 @@ public:
 	int64_t getLoopCount() { return m_loopcount; }
 	
 private:
+	static constexpr int fileCacheSamples = 65536 * 2;
+	bool m_readbuf_is_shared = false;
 	std::function<void(AInputS*)> PlayRangeEndCallback;
 	std::unique_ptr<AudioFormatReader> m_afreader;
 	AudioBuffer<float> m_readbuf;

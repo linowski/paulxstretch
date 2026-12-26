@@ -48,7 +48,6 @@ private:
 
 	std::shared_ptr<breakpoint_envelope> m_envelope;
 	String m_name;
-	Colour m_env_color{ Colours::yellow };
 	double m_view_start_time = 0.0;
 	double m_view_end_time = 1.0;
 	double m_view_start_value = 0.0;
