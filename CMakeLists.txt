@@ -479,9 +479,14 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
 
         PUBLIC
             juce::juce_recommended_config_flags
-            juce::juce_recommended_lto_flags
         #   juce::juce_recommended_warning_flags
         )
+
+    # Visual Studio 2026 (MSVC 19.5x) miscompiles JUCE drawing code with link-time optimization:
+    # solid fills come out blank except for their top row. Other compilers keep it.
+    if (NOT (MSVC AND MSVC_VERSION GREATER_EQUAL 1950))
+        target_link_libraries("${target_name}" PUBLIC juce::juce_recommended_lto_flags)
+    endif()
             
 endfunction()
 
